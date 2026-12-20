@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Try Out Olimpiade Sains (IPA) Level C — Venus ke-4 2026</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <button class="brand" id="btnHome" type="button" title="Kembali ke Beranda">
+          <div class="brand-badge">🔬</div>
+          <div class="brand-text">
+            <span class="brand-title">Try Out Sains Level C</span>
+            <span class="brand-subtitle">Grand Final Nasional Venus ke-4 • 2026</span>
+          </div>
+        </button>
+
+        <div class="topbar-actions">
+          <button class="btn-chip" id="btnToggleSyllabus" type="button">📚 Materi (15)</button>
+          <button class="btn-chip" id="btnVoiceSettings" type="button">
+            <span id="voiceTopIcon">🔊</span> Pengaturan Suara
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Content Views -->
+    <main class="container">
+      <!-- HOME / DASHBOARD VIEW -->
+      <section id="viewHome" class="view active">
+        <div class="hero">
+          <div class="hero-content">
+            <div class="hero-pill">Persiapan Olimpiade IPA Kelas 5–6</div>
+            <h1>Latihan Berjenjang dari Pemula hingga Mahir</h1>
+            <p class="hero-desc">
+              10 paket Try Out lengkap sesuai kisi-kisi resmi <strong>Sains / IPA Level C</strong>.
+              Setiap paket terdiri dari <strong>30 Pilihan Ganda</strong> dan <strong>5 Isian Singkat</strong>
+              dengan pembahasan teks &amp; <strong>suara otomatis</strong> setelah setiap jawaban.
+            </p>
+            <div class="scoring-strip">
+              <div class="score-rule rule-correct">✅ Benar <strong>+4</strong></div>
+              <div class="score-rule rule-wrong">❌ Salah <strong>−1</strong></div>
+              <div class="score-rule rule-skip">⏭️ Kosong <strong>−1</strong></div>
+              <div class="score-rule rule-max">🏆 Skor Maks <strong>140</strong></div>
+            </div>
+          </div>
+          <div class="hero-stats" id="heroStats"></div>
+        </div>
+
+        <div class="filter-bar">
+          <div class="filter-tabs" id="levelFilters">
+            <button class="filter-tab active" data-tier="all" type="button">Semua (10)</button>
+            <button class="filter-tab" data-tier="Pemula" type="button">🌱 Pemula (TO 1–3)</button>
+            <button class="filter-tab" data-tier="Menengah" type="button">⚡ Menengah (TO 4–6)</button>
+            <button class="filter-tab" data-tier="Lanjutan" type="button">🔥 Lanjutan (TO 7–8)</button>
+            <button class="filter-tab" data-tier="Mahir" type="button">👑 Mahir (TO 9–10)</button>
+          </div>
+          <button class="btn-text-danger" id="btnResetProgress" type="button">Reset Progres</button>
+        </div>
+
+        <div class="pack-grid" id="packGrid"></div>
+      </section>
+
+      <!-- QUIZ VIEW -->
+      <section id="viewQuiz" class="view">
+        <div class="quiz-header card">
+          <div class="quiz-meta">
+            <button class="btn-back" id="btnQuizBack" type="button">← Beranda</button>
+            <div>
+              <div class="quiz-title-row">
+                <h2 id="quizPackTitle">Try Out 1</h2>
+                <span class="tier-badge" id="quizTierBadge">Pemula</span>
+              </div>
+              <p class="quiz-subtitle" id="quizTopicName">Topik</p>
+            </div>
+          </div>
+
+          <div class="quiz-hud">
+            <div class="hud-pill hud-score">
+              <span class="hud-label">Skor</span>
+              <span class="hud-val" id="hudScore">0</span>
+            </div>
+            <div class="hud-pill">
+              <span class="hud-label">Timer</span>
+              <span class="hud-val" id="hudTimer">00:00</span>
+            </div>
+            <button class="btn-icon" id="btnToggleNav" type="button" title="Tampilkan/Sembunyikan Daftar Soal">
+              📋
+            </button>
+          </div>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-info">
+            <span id="progressText">Soal 1 dari 35</span>
+            <span id="progressAnswered">0 terjawab</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+        </div>
+
+        <div class="quiz-layout">
+          <!-- Question Area -->
+          <div class="quiz-main">
+            <div class="card question-card">
+              <div class="question-top">
+                <span class="q-type-badge" id="qTypeBadge">Pilihan Ganda</span>
+                <span class="q-diff-badge" id="qDiffBadge">Dasar</span>
+                <span class="q-topic-pill" id="qTopicPill">Materi 1</span>
+              </div>
+
+              <div class="question-text" id="questionText"></div>
+
+              <!-- Optional Diagram / Image -->
+              <figure class="question-figure hidden" id="questionFigure"></figure>
+
+              <!-- Multiple Choice Options -->
+              <div class="options-list" id="optionsList"></div>
+
+              <!-- Short Answer Input -->
+              <div class="short-answer-box hidden" id="shortAnswerBox">
+                <label class="short-label" for="shortAnswerInput">Tulis jawaban singkatmu:</label>
+                <input
+                  type="text"
+                  id="shortAnswerInput"
+                  class="short-input"
+                  placeholder="Ketik jawaban di sini..."
+                  autocomplete="off"
+                />
+                <p class="short-hint" id="shortHint">Huruf besar/kecil tidak berpengaruh.</p>
+              </div>
+
+              <!-- Action buttons before submitting -->
+              <div class="question-actions" id="beforeSubmitActions">
+                <button class="btn btn-primary" id="btnSubmitAnswer" type="button">Periksa Jawaban</button>
+                <button class="btn btn-ghost" id="btnSkipQuestion" type="button">Lewati (Skor −1)</button>
+              </div>
+
+              <!-- Feedback & Voice Explanation Panel -->
+              <div class="feedback-panel hidden" id="feedbackPanel">
+                <div class="feedback-banner" id="feedbackBanner">
+                  <div class="feedback-status-wrap">
+                    <span class="feedback-icon" id="feedbackIcon">✅</span>
+                    <div>
+                      <div class="feedback-status" id="feedbackStatus">Benar!</div>
+                      <div class="feedback-points" id="feedbackPoints">+4 Poin</div>
+                    </div>
+                  </div>
+                  <div class="voice-controls">
+                    <span class="voice-wave hidden" id="voiceWave" aria-hidden="true">
+                      <i></i><i></i><i></i><i></i>
+                    </span>
+                    <button class="btn-voice" id="btnSpeakReplay" type="button" title="Putar ulang suara pembahasan">
+                      🔊 Putar Suara
+                    </button>
+                    <button class="btn-voice-sec hidden" id="btnSpeakStop" type="button" title="Hentikan suara">
+                      ⏹ Stop
+                    </button>
+                  </div>
+                </div>
+
+                <div class="feedback-answer-box">
+                  <span class="label">Jawaban yang benar:</span>
+                  <strong id="feedbackCorrectAnswer"></strong>
+                </div>
+
+                <div class="feedback-explanation">
+                  <div class="exp-title">💡 Pembahasan:</div>
+                  <p id="feedbackExplanationText"></p>
+                </div>
+
+                <div class="feedback-footer">
+                  <button class="btn btn-ghost" id="btnPrevAfter" type="button">← Sebelumnya</button>
+                  <button class="btn btn-primary" id="btnNextQuestion" type="button">Soal Berikutnya →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Navigation Sidebar -->
+          <aside class="quiz-sidebar card" id="quizSidebar">
+            <div class="sidebar-head">
+              <h3>Navigasi Soal</h3>
+              <button class="btn-close-mobile" id="btnCloseNav" type="button">✕</button>
+            </div>
+            <div class="nav-legend">
+              <span><i class="dot dot-correct"></i> Benar</span>
+              <span><i class="dot dot-wrong"></i> Salah</span>
+              <span><i class="dot dot-skip"></i> Kosong</span>
+              <span><i class="dot dot-empty"></i> Belum</span>
+            </div>
+            <div class="nav-section-label">Pilihan Ganda (1–30)</div>
+            <div class="nav-grid" id="navGridPG"></div>
+            <div class="nav-section-label">Isian Singkat (31–35)</div>
+            <div class="nav-grid" id="navGridIsian"></div>
+
+            <div class="sidebar-summary">
+              <div class="mini-stat ok">Benar: <strong id="sideCorrect">0</strong></div>
+              <div class="mini-stat bad">Salah: <strong id="sideWrong">0</strong></div>
+              <div class="mini-stat skip">Kosong: <strong id="sideSkip">0</strong></div>
+            </div>
+
+            <button class="btn btn-finish" id="btnFinishTryout" type="button">
+              Selesaikan &amp; Lihat Hasil
+            </button>
+          </aside>
+        </div>
+      </section>
+
+      <!-- RESULT VIEW -->
+      <section id="viewResult" class="view">
+        <div class="card result-hero">
+          <div class="result-medal" id="resultMedal">🏆</div>
+          <div class="result-tier" id="resultTierLabel">Try Out 1 • Pemula</div>
+          <h2 id="resultHeadline">Hebat Sekali!</h2>
+          <p class="result-sub" id="resultSubtext"></p>
+
+          <div class="result-score-big">
+            <span id="resultScoreValue">0</span>
+            <small>/ 140</small>
+          </div>
+
+          <div class="result-metrics">
+            <div class="metric-box m-ok">
+              <span>Benar (+4)</span>
+              <strong id="resCorrect">0</strong>
+            </div>
+            <div class="metric-box m-bad">
+              <span>Salah (−1)</span>
+              <strong id="resWrong">0</strong>
+            </div>
+            <div class="metric-box m-skip">
+              <span>Kosong (−1)</span>
+              <strong id="resSkip">0</strong>
+            </div>
+            <div class="metric-box m-acc">
+              <span>Akurasi</span>
+              <strong id="resAccuracy">0%</strong>
+            </div>
+            <div class="metric-box m-time">
+              <span>Waktu</span>
+              <strong id="resTime">00:00</strong>
+            </div>
+          </div>
+
+          <div class="result-actions">
+            <button class="btn btn-voice-big" id="btnSpeakResult" type="button">🔊 Bacakan Hasil</button>
+            <button class="btn btn-primary" id="btnReviewAnswers" type="button">📝 Tinjau Pembahasan</button>
+            <button class="btn btn-ghost" id="btnRetryPack" type="button">🔄 Ulangi Try Out</button>
+            <button class="btn btn-accent" id="btnNextPack" type="button">Lanjut Try Out Berikutnya →</button>
+          </div>
+        </div>
+
+        <div class="card topic-analysis">
+          <h3>📊 Analisis Penguasaan per Materi</h3>
+          <p class="muted">Lihat topik mana yang sudah kuat dan topik mana yang perlu dilatih lagi.</p>
+          <div class="topic-bars" id="topicBars"></div>
+        </div>
+
+        <div class="card review-card hidden" id="reviewSection">
+          <div class="review-head">
+            <h3>📝 Pembahasan Lengkap Semua Soal</h3>
+            <div class="review-filters">
+              <button class="chip-filter active" data-rf="all" type="button">Semua</button>
+              <button class="chip-filter" data-rf="wrong" type="button">Salah &amp; Kosong</button>
+              <button class="chip-filter" data-rf="correct" type="button">Benar</button>
+            </div>
+          </div>
+          <div id="reviewList" class="review-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- SYLLABUS MODAL -->
+  <div class="modal hidden" id="modalSyllabus" role="dialog" aria-modal="true" aria-labelledby="syllabusTitle">
+    <div class="modal-backdrop" data-close="modalSyllabus"></div>
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="syllabusTitle">📚 Cakupan Materi Sains / IPA Level C</h3>
+        <button class="btn-close" data-close="modalSyllabus" type="button">✕</button>
+      </div>
+      <p class="muted">Sesuai panduan resmi Grand Final Nasional Kompetisi Venus ke-4 Tahun 2026 (Kelas 5–6).</p>
+      <ol class="syllabus-list" id="syllabusList"></ol>
+    </div>
+  </div>
+
+  <!-- VOICE SETTINGS MODAL -->
+  <div class="modal hidden" id="modalVoice" role="dialog" aria-modal="true" aria-labelledby="voiceTitle">
+    <div class="modal-backdrop" data-close="modalVoice"></div>
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="voiceTitle">🔊 Pengaturan Suara Pembahasan</h3>
+        <button class="btn-close" data-close="modalVoice" type="button">✕</button>
+      </div>
+      <div class="setting-row">
+        <div>
+          <strong>Baca Otomatis Setelah Menjawab</strong>
+          <p class="muted">Langsung membacakan benar/salah, jawaban, dan pembahasan.</p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="chkAutoRead" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+
+      <div class="setting-col">
+        <label for="voiceSelect"><strong>Pilih Suara (diutamakan Bahasa Indonesia):</strong></label>
+        <select id="voiceSelect" class="select-input"></select>
+        <small class="muted" id="voiceHint">Menggunakan fitur suara bawaan browser (Text-to-Speech).</small>
+      </div>
+
+      <div class="setting-col">
+        <label for="rateRange"><strong>Kecepatan Suara: <span id="rateVal">1.0x</span></strong></label>
+        <input type="range" id="rateRange" min="0.75" max="1.35" step="0.05" value="1.0" />
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-primary" id="btnTestVoice" type="button">🔊 Tes Suara</button>
+        <button class="btn btn-ghost" data-close="modalVoice" type="button">Tutup</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts: Syllabus + Diagrams + 10 Try Out Packs + App -->
+  <script src="data/syllabus.js"></script>
+  <script src="data/diagrams.js"></script>
+  <script src="data/tryout-1.js"></script>
+  <script src="data/tryout-2.js"></script>
+  <script src="data/tryout-3.js"></script>
+  <script src="data/tryout-4.js"></script>
+  <script src="data/tryout-5.js"></script>
+  <script src="data/tryout-6.js"></script>
+  <script src="data/tryout-7.js"></script>
+  <script src="data/tryout-8.js"></script>
+  <script src="data/tryout-9.js"></script>
+  <script src="data/tryout-10.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
