@@ -157,6 +157,31 @@ button, input, select {
   color: var(--primary-dark);
 }
 
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: #e0f2fe;
+  color: #075985;
+  border: 1px solid #bae6fd;
+}
+
+.sync-pill.ok {
+  background: var(--ok-soft);
+  color: #166534;
+  border-color: var(--ok-border);
+}
+
+.sync-pill.err {
+  background: var(--bad-soft);
+  color: #991b1b;
+  border-color: var(--bad-border);
+}
+
 .modal-box-sm {
   max-width: 460px;
 }

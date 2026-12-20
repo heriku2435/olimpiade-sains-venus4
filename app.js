@@ -18,7 +18,118 @@
     // ignore storage access errors
   }
 
-  // In-memory state grouped by participant username (answers are NOT stored in browser storage)
+  // Cloud sync helper using Supabase REST API (no localStorage for answers)
+  const sbConfig = window.SUPABASE_CONFIG || null;
+  let lastCloudSaveAt = 0;
+
+  function isSupabaseReady() {
+    return Boolean(sbConfig && sbConfig.url && sbConfig.publishableKey && sbConfig.table);
+  }
+
+  function sbHeaders(extra = {}) {
+    return {
+      apikey: sbConfig.publishableKey,
+      Authorization: `Bearer ${sbConfig.publishableKey}`,
+      "Content-Type": "application/json",
+      ...extra
+    };
+  }
+
+  function normalizeUserKey(name) {
+    return String(name || "").trim().replace(/\s+/g, " ").toLowerCase();
+  }
+
+  function setSyncBadge(mode, text) {
+    const el = $("syncPill");
+    if (!el) return;
+    el.classList.remove("hidden", "ok", "err");
+    if (mode === "ok") el.classList.add("ok");
+    if (mode === "err") el.classList.add("err");
+    el.textContent = text;
+  }
+
+  async function loadUserFromSupabase(displayUsername) {
+    if (!isSupabaseReady() || !displayUsername) return;
+    const userKey = normalizeUserKey(displayUsername);
+    setSyncBadge("loading", "⏳ Memuat data...");
+    try {
+      const endpoint = `${sbConfig.url}/rest/v1/${sbConfig.table}?username=eq.${encodeURIComponent(userKey)}&select=*`;
+      const res = await fetch(endpoint, { method: "GET", headers: sbHeaders() });
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        console.warn("Supabase load error:", res.status, body);
+        setSyncBadge("err", "⚠️ Gagal muat cloud");
+        return;
+      }
+      const rows = await res.json();
+      const map = {};
+      rows.forEach((r) => {
+        map[r.pack_id] = {
+          answers: r.answers || {},
+          currentIndex: Number(r.current_index) || 0,
+          elapsedSec: Number(r.elapsed_sec) || 0,
+          completed: Boolean(r.completed),
+          bestScore: r.best_score !== null && r.best_score !== undefined ? Number(r.best_score) : null,
+          lastScore: r.last_score !== null && r.last_score !== undefined ? Number(r.last_score) : null,
+          lastDate: r.updated_at || null
+        };
+      });
+      sessionsByUser[userKey] = map;
+      setSyncBadge("ok", "☁️ Tersinkron");
+    } catch (err) {
+      console.warn("Supabase load exception:", err);
+      setSyncBadge("err", "⚠️ Offline");
+    }
+  }
+
+  async function syncPackToSupabase(packId) {
+    if (!isSupabaseReady() || !currentUsername || !packId) return;
+    const pack = packs.find((p) => p.id === packId);
+    if (!pack) return;
+    const userKey = normalizeUserKey(currentUsername);
+    const userMap = sessionsByUser[userKey] || {};
+    const prog = userMap[packId];
+    if (!prog) return;
+
+    const st = calcStats(pack, prog);
+    const payload = {
+      username: userKey,
+      pack_id: packId,
+      answers: prog.answers || {},
+      current_index: prog.currentIndex || 0,
+      elapsed_sec: prog.elapsedSec || 0,
+      completed: Boolean(prog.completed),
+      best_score: prog.bestScore !== undefined ? prog.bestScore : null,
+      last_score: prog.lastScore !== undefined ? prog.lastScore : st.score,
+      correct_count: st.correct,
+      wrong_count: st.wrong,
+      skip_count: st.skipped,
+      updated_at: new Date().toISOString()
+    };
+
+    setSyncBadge("loading", "⏳ Menyimpan...");
+    try {
+      const endpoint = `${sbConfig.url}/rest/v1/${sbConfig.table}?on_conflict=username,pack_id`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: sbHeaders({ Prefer: "resolution=merge-duplicates,return=minimal" }),
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        console.warn("Supabase save error:", res.status, body);
+        setSyncBadge("err", "⚠️ Gagal simpan");
+        return;
+      }
+      lastCloudSaveAt = Date.now();
+      setSyncBadge("ok", "☁️ Tersimpan");
+    } catch (err) {
+      console.warn("Supabase save exception:", err);
+      setSyncBadge("err", "⚠️ Offline");
+    }
+  }
+
+  // In-memory cache grouped by normalized username (source of truth is Supabase cloud)
   const sessionsByUser = {};
   let currentUsername = "";
   let pendingPackId = null;
@@ -31,10 +142,11 @@
 
   function getActiveUserProgressMap() {
     if (!currentUsername) return {};
-    if (!sessionsByUser[currentUsername]) {
-      sessionsByUser[currentUsername] = {};
+    const userKey = normalizeUserKey(currentUsername);
+    if (!sessionsByUser[userKey]) {
+      sessionsByUser[userKey] = {};
     }
-    return sessionsByUser[currentUsername];
+    return sessionsByUser[userKey];
   }
 
   const state = {
@@ -46,13 +158,18 @@
     },
     set progress(val) {
       if (currentUsername) {
-        sessionsByUser[currentUsername] = val || {};
+        sessionsByUser[normalizeUserKey(currentUsername)] = val || {};
       }
     }
   };
 
-  // No-op: answers are kept strictly in memory for the active username session
-  function saveState() {}
+  // Sync active pack to Supabase cloud (answers are NOT stored in localStorage)
+  function saveState(forceImmediate = false) {
+    if (!currentPack || !currentUsername) return;
+    if (forceImmediate || Date.now() - lastCloudSaveAt > 12000) {
+      syncPackToSupabase(currentPack.id);
+    }
+  }
 
   function updateUserChip() {
     const label = $("userChipLabel");
@@ -447,7 +564,8 @@
       lastScore: null,
       lastDate: null
     };
-    saveState();
+    currentPack = pack;
+    saveState(true);
     openPack(packId);
   }
 
@@ -642,7 +760,7 @@
     }
 
     prog.answers[currentIndex] = rec;
-    saveState();
+    saveState(true);
 
     // Update UI cleanly
     if (q.type === "pg") {
@@ -728,7 +846,7 @@
     if (prog.bestScore === null || finalStats.score > prog.bestScore) {
       prog.bestScore = finalStats.score;
     }
-    saveState();
+    saveState(true);
 
     stopTimer();
     stopSpeaking();
@@ -908,16 +1026,31 @@
 
   $("btnUserChip").addEventListener("click", () => openUsernameModal(null));
 
-  $("usernameForm").addEventListener("submit", (e) => {
+  $("usernameForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const cleaned = $("usernameInput").value.trim().replace(/\s+/g, " ");
     if (cleaned.length < 2) {
       alert("Username peserta minimal 2 karakter.");
       return;
     }
-    const switchingUser = cleaned !== currentUsername;
+    const submitBtn = $("usernameForm").querySelector('button[type="submit"]');
+    const prevBtnText = submitBtn ? submitBtn.textContent : "";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Memuat data...";
+    }
+
+    const switchingUser = normalizeUserKey(cleaned) !== normalizeUserKey(currentUsername);
     currentUsername = cleaned;
     updateUserChip();
+
+    await loadUserFromSupabase(cleaned);
+
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = prevBtnText;
+    }
+
     closeModal("modalUsername");
 
     const nextPackId = pendingPackId;
@@ -987,8 +1120,8 @@
       alert("Belum ada sesi peserta aktif untuk direset.");
       return;
     }
-    if (confirm(`Yakin ingin menghapus seluruh progres sesi untuk peserta "${currentUsername}"?`)) {
-      sessionsByUser[currentUsername] = {};
+    if (confirm(`Yakin ingin mereset tampilan progres sesi untuk peserta "${currentUsername}"? (Data di cloud tetap dapat dimuat ulang saat login)`)) {
+      sessionsByUser[normalizeUserKey(currentUsername)] = {};
       renderDashboard();
     }
   });

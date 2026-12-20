@@ -23,6 +23,7 @@
           <button class="btn-chip btn-user-chip" id="btnUserChip" type="button" title="Masukkan atau ganti username peserta">
             👤 <span id="userChipLabel">Masuk Peserta</span>
           </button>
+          <span class="sync-pill hidden" id="syncPill" title="Status penyimpanan cloud Supabase">☁️ Siap</span>
           <button class="btn-chip" id="btnToggleSyllabus" type="button">📚 Materi (15)</button>
           <button class="btn-chip" id="btnVoiceSettings" type="button">
             <span id="voiceTopIcon">🔊</span> Pengaturan Suara
@@ -290,7 +291,8 @@
       </div>
       <p class="muted">
         Sebelum mulai mengerjakan, masukkan username peserta terlebih dahulu.
-        Jawaban hanya dicatat pada username peserta selama sesi aktif dan <strong>tidak disimpan di browser</strong>.
+        Jawaban dan skor akan <strong>tersimpan otomatis di cloud (Supabase)</strong> berdasarkan username peserta
+        sehingga tetap ada meski browser ditutup (tidak disimpan di browser).
       </p>
       <form id="usernameForm" class="username-form">
         <label for="usernameInput" class="short-label">Username Peserta</label>
@@ -375,6 +377,7 @@
   <script src="data/tryout-8.js"></script>
   <script src="data/tryout-9.js"></script>
   <script src="data/tryout-10.js"></script>
+  <script src="data/supabase-config.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
