@@ -278,6 +278,104 @@
           <div id="reviewList" class="review-list"></div>
         </div>
       </section>
+
+      <!-- ADMIN MONITORING VIEW -->
+      <section id="viewAdmin" class="view">
+        <div class="card admin-hero">
+          <div>
+            <div class="hero-pill admin-pill">🛡️ Panel Admin Monitoring</div>
+            <h2>Pantauan Progres Seluruh Peserta</h2>
+            <p class="muted">
+              Data diambil langsung secara real-time dari Supabase (`participant_progress`).
+              Admin aktif: <strong id="adminActiveName">athafareen706</strong>
+            </p>
+          </div>
+          <div class="admin-actions">
+            <button class="btn btn-primary" id="btnAdminRefresh" type="button">🔄 Muat Ulang Data</button>
+            <button class="btn btn-accent" id="btnAdminExport" type="button">📥 Unduh CSV</button>
+            <button class="btn btn-ghost" id="btnAdminLogout" type="button">Ganti Username</button>
+          </div>
+        </div>
+
+        <div class="admin-stats" id="adminStats"></div>
+
+        <div class="card admin-controls">
+          <input
+            type="search"
+            id="adminSearch"
+            class="short-input admin-search"
+            placeholder="Cari username peserta..."
+            autocomplete="off"
+          />
+          <select id="adminPackFilter" class="select-input">
+            <option value="all">Semua Try Out (1–10)</option>
+            <option value="1">Try Out 1</option>
+            <option value="2">Try Out 2</option>
+            <option value="3">Try Out 3</option>
+            <option value="4">Try Out 4</option>
+            <option value="5">Try Out 5</option>
+            <option value="6">Try Out 6</option>
+            <option value="7">Try Out 7</option>
+            <option value="8">Try Out 8</option>
+            <option value="9">Try Out 9</option>
+            <option value="10">Try Out 10</option>
+          </select>
+          <select id="adminStatusFilter" class="select-input">
+            <option value="all">Semua Status</option>
+            <option value="passed">Lulus (≥ 100)</option>
+            <option value="completed">Selesai (semua skor)</option>
+            <option value="progress">Sedang Dikerjakan</option>
+          </select>
+        </div>
+
+        <div class="card admin-table-card">
+          <h3>📊 Ringkasan Skor per Peserta (TO 1–10)</h3>
+          <div class="table-wrap">
+            <table class="admin-table" id="adminMatrixTable">
+              <thead>
+                <tr>
+                  <th>Username</th>
+                  <th>TO 1</th>
+                  <th>TO 2</th>
+                  <th>TO 3</th>
+                  <th>TO 4</th>
+                  <th>TO 5</th>
+                  <th>TO 6</th>
+                  <th>TO 7</th>
+                  <th>TO 8</th>
+                  <th>TO 9</th>
+                  <th>TO 10</th>
+                  <th>Lulus ≥100</th>
+                  <th>Rata-rata</th>
+                  <th>Update Terakhir</th>
+                </tr>
+              </thead>
+              <tbody id="adminMatrixBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card admin-table-card">
+          <h3>📝 Detail Riwayat Pengerjaan</h3>
+          <div class="table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Username</th>
+                  <th>Try Out</th>
+                  <th>Status</th>
+                  <th>Skor Terbaik</th>
+                  <th>Skor Terakhir</th>
+                  <th>B / S / K</th>
+                  <th>Durasi</th>
+                  <th>Update Terakhir</th>
+                </tr>
+              </thead>
+              <tbody id="adminDetailBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
     </main>
   </div>
 

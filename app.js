@@ -4,6 +4,13 @@
   const SCORE_WRONG = -1;
   const SCORE_SKIP = -1;
   const UNLOCK_MIN_SCORE = 100;
+  const ADMIN_USERNAME = "athafareen706";
+
+  function isAdminUser(name) {
+    return String(name || "").trim().toLowerCase() === ADMIN_USERNAME;
+  }
+
+  let adminRows = [];
 
   const syllabusMap = {};
   (window.OLIMPIADE_SYLLABUS || []).forEach((t) => {
@@ -1058,9 +1065,186 @@
       .join("");
   }
 
+  function formatDateTime(iso) {
+    if (!iso) return "-";
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString("id-ID", {
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+    } catch {
+      return iso;
+    }
+  }
+
+  async function loadAdminData() {
+    if (!isSupabaseReady()) {
+      setSyncBadge("err", "⚠️ Supabase belum siap");
+      return;
+    }
+    setSyncBadge("loading", "⏳ Memuat semua data...");
+    try {
+      const endpoint = `${sbConfig.url}/rest/v1/${sbConfig.table}?select=*&order=updated_at.desc`;
+      const res = await fetch(endpoint, { method: "GET", headers: sbHeaders() });
+      if (!res.ok) {
+        console.warn("Admin load error:", res.status);
+        setSyncBadge("err", "⚠️ Gagal muat admin");
+        return;
+      }
+      adminRows = await res.json();
+      setSyncBadge("ok", `☁️ ${adminRows.length} baris`);
+      renderAdminDashboard();
+    } catch (err) {
+      console.warn("Admin load exception:", err);
+      setSyncBadge("err", "⚠️ Offline");
+    }
+  }
+
+  function renderAdminDashboard() {
+    $("adminActiveName").textContent = currentUsername || ADMIN_USERNAME;
+
+    const search = ($("adminSearch").value || "").trim().toLowerCase();
+    const packFilter = $("adminPackFilter").value || "all";
+    const statusFilter = $("adminStatusFilter").value || "all";
+
+    // Filter out admin itself if ever present
+    const allParticipantRows = adminRows.filter((r) => !isAdminUser(r.username));
+
+    const uniqueUsersAll = [...new Set(allParticipantRows.map((r) => r.username))];
+    const completedRowsAll = allParticipantRows.filter((r) => r.completed);
+    const passedRowsAll = completedRowsAll.filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= UNLOCK_MIN_SCORE);
+    const avgAll = completedRowsAll.length > 0
+      ? Math.round(completedRowsAll.reduce((acc, r) => acc + Number(r.best_score ?? r.last_score ?? 0), 0) / completedRowsAll.length)
+      : "-";
+
+    $("adminStats").innerHTML = `
+      <div class="admin-stat-card"><span>Total Peserta</span><strong>${uniqueUsersAll.length}</strong></div>
+      <div class="admin-stat-card"><span>Paket Selesai</span><strong>${completedRowsAll.length}</strong></div>
+      <div class="admin-stat-card"><span>Lulus Syarat (≥ ${UNLOCK_MIN_SCORE})</span><strong>${passedRowsAll.length}</strong></div>
+      <div class="admin-stat-card"><span>Rata-rata Skor Terbaik</span><strong>${avgAll}</strong></div>
+    `;
+
+    // Matrix per user
+    const byUser = {};
+    allParticipantRows.forEach((r) => {
+      if (search && !String(r.username).toLowerCase().includes(search)) return;
+      if (!byUser[r.username]) byUser[r.username] = { packs: {}, lastUpdate: "" };
+      byUser[r.username].packs[r.pack_id] = r;
+      if (!byUser[r.username].lastUpdate || (r.updated_at && r.updated_at > byUser[r.username].lastUpdate)) {
+        byUser[r.username].lastUpdate = r.updated_at || "";
+      }
+    });
+
+    const userNames = Object.keys(byUser).sort((a, b) => a.localeCompare(b));
+    if (userNames.length === 0) {
+      $("adminMatrixBody").innerHTML = `<tr><td colspan="14" class="muted">Belum ada data peserta yang cocok.</td></tr>`;
+    } else {
+      $("adminMatrixBody").innerHTML = userNames.map((uname) => {
+        const entry = byUser[uname];
+        let passedCount = 0;
+        let scoreSum = 0;
+        let scoreCount = 0;
+        const cells = [];
+
+        for (let pid = 1; pid <= 10; pid++) {
+          const r = entry.packs[pid];
+          if (!r) {
+            cells.push(`<td><span class="score-chip none">-</span></td>`);
+          } else if (r.completed) {
+            const sc = Number(r.best_score ?? r.last_score ?? 0);
+            scoreSum += sc;
+            scoreCount++;
+            if (sc >= UNLOCK_MIN_SCORE) passedCount++;
+            cells.push(`<td><span class="score-chip ${sc >= UNLOCK_MIN_SCORE ? "pass" : "fail"}">${sc}</span></td>`);
+          } else {
+            const ansCount = r.answers ? Object.keys(r.answers).length : 0;
+            cells.push(`<td><span class="score-chip prog">${ansCount}/35</span></td>`);
+          }
+        }
+
+        const avgUser = scoreCount > 0 ? Math.round(scoreSum / scoreCount) : "-";
+        return `
+          <tr>
+            <td><strong>${uname}</strong></td>
+            ${cells.join("")}
+            <td><strong>${passedCount}/10</strong></td>
+            <td>${avgUser}</td>
+            <td>${formatDateTime(entry.lastUpdate)}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // Detail rows
+    const detailRows = allParticipantRows.filter((r) => {
+      if (search && !String(r.username).toLowerCase().includes(search)) return false;
+      if (packFilter !== "all" && String(r.pack_id) !== packFilter) return false;
+      const sc = Number(r.best_score ?? r.last_score ?? -999);
+      if (statusFilter === "passed" && !(r.completed && sc >= UNLOCK_MIN_SCORE)) return false;
+      if (statusFilter === "completed" && !r.completed) return false;
+      if (statusFilter === "progress" && r.completed) return false;
+      return true;
+    });
+
+    if (detailRows.length === 0) {
+      $("adminDetailBody").innerHTML = `<tr><td colspan="8" class="muted">Belum ada riwayat yang cocok.</td></tr>`;
+    } else {
+      $("adminDetailBody").innerHTML = detailRows.map((r) => {
+        const sc = r.best_score ?? r.last_score ?? "-";
+        const isPassed = r.completed && Number(sc) >= UNLOCK_MIN_SCORE;
+        const stLabel = r.completed
+          ? (isPassed ? `<span class="score-chip pass">Lulus</span>` : `<span class="score-chip fail">Selesai</span>`)
+          : `<span class="score-chip prog">Berjalan</span>`;
+        return `
+          <tr>
+            <td><strong>${r.username}</strong></td>
+            <td>TO ${r.pack_id}</td>
+            <td>${stLabel}</td>
+            <td><strong>${r.best_score ?? "-"}</strong></td>
+            <td>${r.last_score ?? "-"}</td>
+            <td>${r.correct_count ?? 0} / ${r.wrong_count ?? 0} / ${r.skip_count ?? 0}</td>
+            <td>${formatTime(r.elapsed_sec)}</td>
+            <td>${formatDateTime(r.updated_at)}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+  }
+
+  function exportAdminCsv() {
+    const rows = adminRows.filter((r) => !isAdminUser(r.username));
+    if (rows.length === 0) {
+      alert("Belum ada data peserta untuk diunduh.");
+      return;
+    }
+    const header = ["username", "pack_id", "completed", "best_score", "last_score", "correct_count", "wrong_count", "skip_count", "elapsed_sec", "updated_at"];
+    const lines = [header.join(",")];
+    rows.forEach((r) => {
+      lines.push(header.map((k) => {
+        const val = r[k] === null || r[k] === undefined ? "" : String(r[k]).replace(/"/g, '""');
+        return `"${val}"`;
+      }).join(","));
+    });
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `progres-peserta-venus-sains-c-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   // Wire up events
   $("btnHome").addEventListener("click", () => {
     currentPack = null;
+    if (isAdminUser(currentUsername)) {
+      showView("viewAdmin");
+      loadAdminData();
+      return;
+    }
     renderDashboard();
     showView("viewHome");
   });
@@ -1091,6 +1275,18 @@
     currentUsername = cleaned;
     updateUserChip();
 
+    if (isAdminUser(cleaned)) {
+      await loadAdminData();
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = prevBtnText;
+      }
+      pendingPackId = null;
+      closeModal("modalUsername");
+      showView("viewAdmin");
+      return;
+    }
+
     await loadUserFromSupabase(cleaned);
 
     if (submitBtn) {
@@ -1108,11 +1304,18 @@
     } else if (switchingUser && currentPack && $("viewQuiz").classList.contains("active")) {
       openPack(currentPack.id);
     } else {
+      showView("viewHome");
       renderDashboard();
     }
   });
 
   $("btnToggleSyllabus").addEventListener("click", () => openModal("modalSyllabus"));
+  $("btnAdminRefresh").addEventListener("click", loadAdminData);
+  $("btnAdminExport").addEventListener("click", exportAdminCsv);
+  $("btnAdminLogout").addEventListener("click", () => openUsernameModal(null, false));
+  $("adminSearch").addEventListener("input", renderAdminDashboard);
+  $("adminPackFilter").addEventListener("change", renderAdminDashboard);
+  $("adminStatusFilter").addEventListener("change", renderAdminDashboard);
   $("btnVoiceSettings").addEventListener("click", () => {
     populateVoices();
     openModal("modalVoice");
