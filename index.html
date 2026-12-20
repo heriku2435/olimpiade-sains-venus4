@@ -20,6 +20,9 @@
         </button>
 
         <div class="topbar-actions">
+          <button class="btn-chip btn-user-chip" id="btnUserChip" type="button" title="Masukkan atau ganti username peserta">
+            👤 <span id="userChipLabel">Masuk Peserta</span>
+          </button>
           <button class="btn-chip" id="btnToggleSyllabus" type="button">📚 Materi (15)</button>
           <button class="btn-chip" id="btnVoiceSettings" type="button">
             <span id="voiceTopIcon">🔊</span> Pengaturan Suara
@@ -275,6 +278,38 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- USERNAME MODAL -->
+  <div class="modal hidden" id="modalUsername" role="dialog" aria-modal="true" aria-labelledby="usernameModalTitle">
+    <div class="modal-backdrop" data-close="modalUsername"></div>
+    <div class="modal-box modal-box-sm">
+      <div class="modal-header">
+        <h3 id="usernameModalTitle">👤 Masukkan Username Peserta</h3>
+        <button class="btn-close" data-close="modalUsername" type="button">✕</button>
+      </div>
+      <p class="muted">
+        Sebelum mulai mengerjakan, masukkan username peserta terlebih dahulu.
+        Jawaban hanya dicatat pada username peserta selama sesi aktif dan <strong>tidak disimpan di browser</strong>.
+      </p>
+      <form id="usernameForm" class="username-form">
+        <label for="usernameInput" class="short-label">Username Peserta</label>
+        <input
+          type="text"
+          id="usernameInput"
+          class="short-input"
+          placeholder="Contoh: Budi_5A"
+          maxlength="32"
+          autocomplete="off"
+          required
+        />
+        <small class="muted">Gunakan huruf, angka, spasi, atau garis bawah (min. 2 karakter).</small>
+        <div class="modal-footer">
+          <button class="btn btn-primary" type="submit">Simpan &amp; Mulai</button>
+          <button class="btn btn-ghost" data-close="modalUsername" type="button">Batal</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- SYLLABUS MODAL -->

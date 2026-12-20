@@ -11,40 +11,62 @@
 
   const packs = (window.TRYOUT_PACKS || []).slice().sort((a, b) => a.id - b.id);
 
-  // Persistent state
-  let state = loadState();
-
-  function defaultState() {
-    return {
-      voice: {
-        autoRead: true,
-        rate: 1.0,
-        voiceURI: ""
-      },
-      progress: {} // packId -> { answers: { [idx]: { status, userValue, isCorrect, points } }, currentIndex, elapsedSec, completed, bestScore, lastScore, lastDate }
-    };
+  // Clear legacy browser-stored answers so nothing remains in localStorage
+  try {
+    localStorage.removeItem("venus_sains_c_2026_state_v1");
+  } catch {
+    // ignore storage access errors
   }
 
-  function loadState() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return defaultState();
-      const parsed = JSON.parse(raw);
-      return {
-        voice: { ...defaultState().voice, ...(parsed.voice || {}) },
-        progress: parsed.progress || {}
-      };
-    } catch {
-      return defaultState();
+  // In-memory state grouped by participant username (answers are NOT stored in browser storage)
+  const sessionsByUser = {};
+  let currentUsername = "";
+  let pendingPackId = null;
+
+  const voiceSettings = {
+    autoRead: true,
+    rate: 1.0,
+    voiceURI: ""
+  };
+
+  function getActiveUserProgressMap() {
+    if (!currentUsername) return {};
+    if (!sessionsByUser[currentUsername]) {
+      sessionsByUser[currentUsername] = {};
+    }
+    return sessionsByUser[currentUsername];
+  }
+
+  const state = {
+    get voice() {
+      return voiceSettings;
+    },
+    get progress() {
+      return getActiveUserProgressMap();
+    },
+    set progress(val) {
+      if (currentUsername) {
+        sessionsByUser[currentUsername] = val || {};
+      }
+    }
+  };
+
+  // No-op: answers are kept strictly in memory for the active username session
+  function saveState() {}
+
+  function updateUserChip() {
+    const label = $("userChipLabel");
+    if (label) {
+      label.textContent = currentUsername ? currentUsername : "Masuk Peserta";
     }
   }
 
-  function saveState() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // ignore storage quota errors
-    }
+  function openUsernameModal(packId = null) {
+    pendingPackId = packId;
+    const inp = $("usernameInput");
+    inp.value = currentUsername || "";
+    openModal("modalUsername");
+    setTimeout(() => inp.focus(), 60);
   }
 
   // Runtime state
@@ -371,8 +393,13 @@
     }
   }
 
-  // Open a Try Out Pack
+  // Open a Try Out Pack (requires participant username)
   function openPack(packId) {
+    if (!currentUsername) {
+      openUsernameModal(packId);
+      return;
+    }
+
     const pack = packs.find((p) => p.id === packId);
     if (!pack) return;
     currentPack = pack;
@@ -386,7 +413,7 @@
     currentIndex = Math.min(prog.currentIndex || 0, pack.questions.length - 1);
     selectedOptionIndex = null;
 
-    $("quizPackTitle").textContent = pack.title;
+    $("quizPackTitle").textContent = `${pack.title} — ${currentUsername}`;
     const badge = $("quizTierBadge");
     badge.textContent = `${pack.tier} • Lv.${pack.level}`;
     badge.className = `tier-badge tier-${pack.tier}`;
@@ -720,7 +747,7 @@
     }
 
     $("resultMedal").textContent = medal;
-    $("resultTierLabel").textContent = `${pack.title} • ${pack.tier} (Level ${pack.level})`;
+    $("resultTierLabel").textContent = `Peserta: ${currentUsername || "-"} • ${pack.title} • ${pack.tier} (Level ${pack.level})`;
     $("resultHeadline").textContent = headline;
     $("resultSubtext").textContent = sub;
     $("resultScoreValue").textContent = st.score;
@@ -866,6 +893,32 @@
     showView("viewHome");
   });
 
+  $("btnUserChip").addEventListener("click", () => openUsernameModal(null));
+
+  $("usernameForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const cleaned = $("usernameInput").value.trim().replace(/\s+/g, " ");
+    if (cleaned.length < 2) {
+      alert("Username peserta minimal 2 karakter.");
+      return;
+    }
+    const switchingUser = cleaned !== currentUsername;
+    currentUsername = cleaned;
+    updateUserChip();
+    closeModal("modalUsername");
+
+    const nextPackId = pendingPackId;
+    pendingPackId = null;
+
+    if (nextPackId !== null) {
+      openPack(nextPackId);
+    } else if (switchingUser && currentPack && $("viewQuiz").classList.contains("active")) {
+      openPack(currentPack.id);
+    } else {
+      renderDashboard();
+    }
+  });
+
   $("btnToggleSyllabus").addEventListener("click", () => openModal("modalSyllabus"));
   $("btnVoiceSettings").addEventListener("click", () => {
     populateVoices();
@@ -913,9 +966,12 @@
   });
 
   $("btnResetProgress").addEventListener("click", () => {
-    if (confirm("Yakin ingin menghapus seluruh riwayat skor dan progres 10 Try Out?")) {
-      state.progress = {};
-      saveState();
+    if (!currentUsername) {
+      alert("Belum ada sesi peserta aktif untuk direset.");
+      return;
+    }
+    if (confirm(`Yakin ingin menghapus seluruh progres sesi untuk peserta "${currentUsername}"?`)) {
+      sessionsByUser[currentUsername] = {};
       renderDashboard();
     }
   });
@@ -1024,6 +1080,7 @@
   });
 
   // Init
+  updateUserChip();
   renderSyllabusModal();
   renderDashboard();
 })();

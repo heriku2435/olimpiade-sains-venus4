@@ -151,6 +151,23 @@ button, input, select {
   color: var(--primary-dark);
 }
 
+.btn-user-chip {
+  background: var(--primary-soft);
+  border-color: #9dd7bb;
+  color: var(--primary-dark);
+}
+
+.modal-box-sm {
+  max-width: 460px;
+}
+
+.username-form {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 /* Container & Views */
 .container {
   max-width: 1180px;
