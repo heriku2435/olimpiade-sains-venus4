@@ -395,6 +395,22 @@ button, input, select {
   border-color: #9ecfb7;
 }
 
+.pack-card.is-locked {
+  opacity: 0.72;
+  background: #f5f7f6;
+  border-style: dashed;
+}
+
+.pack-card.is-locked:hover {
+  transform: none;
+  box-shadow: var(--shadow-sm);
+  border-color: var(--border);
+}
+
+.status-locked {
+  color: #64748b;
+}
+
 .pack-top {
   display: flex;
   align-items: center;

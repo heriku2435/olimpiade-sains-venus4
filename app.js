@@ -3,6 +3,7 @@
   const SCORE_CORRECT = 4;
   const SCORE_WRONG = -1;
   const SCORE_SKIP = -1;
+  const UNLOCK_MIN_SCORE = 100;
 
   const syllabusMap = {};
   (window.OLIMPIADE_SYLLABUS || []).forEach((t) => {
@@ -444,21 +445,45 @@
       ? packs
       : packs.filter((p) => p.tier === activeTierFilter);
 
+    function getPackLockInfo(packId) {
+      if (packId <= 1) return { unlocked: true, reason: "" };
+      const prevProg = state.progress[packId - 1];
+      if (!prevProg || !prevProg.completed) {
+        return {
+          unlocked: false,
+          reason: `Selesaikan Try Out ${packId - 1} (skor min. ${UNLOCK_MIN_SCORE})`
+        };
+      }
+      const prevBest = prevProg.bestScore !== null && prevProg.bestScore !== undefined ? prevProg.bestScore : prevProg.lastScore;
+      if (prevBest === null || prevBest < UNLOCK_MIN_SCORE) {
+        return {
+          unlocked: false,
+          reason: `Skor TO ${packId - 1}: ${prevBest ?? 0}/${UNLOCK_MIN_SCORE} (ulangi hingga ≥ ${UNLOCK_MIN_SCORE})`
+        };
+      }
+      return { unlocked: true, reason: "" };
+    }
+
     $("packGrid").innerHTML = filtered.map((p) => {
       const prog = state.progress[p.id];
       const totalQ = p.questions.length;
       const pgCount = p.questions.filter((q) => q.type === "pg").length;
       const isianCount = p.questions.filter((q) => q.type === "isian").length;
+      const lockInfo = getPackLockInfo(p.id);
 
       let statusHtml = `<span class="status-new">Belum dikerjakan</span>`;
       let btnLabel = "Mulai Try Out";
       let pct = 0;
 
-      if (prog) {
+      if (!lockInfo.unlocked) {
+        statusHtml = `<span class="status-locked">🔒 ${lockInfo.reason}</span>`;
+        btnLabel = "🔒 Terkunci";
+      } else if (prog) {
         const st = calcStats(p, prog);
         pct = Math.round((st.answered / totalQ) * 100);
         if (prog.completed) {
-          statusHtml = `<span class="status-done">✅ Skor terbaik: ${prog.bestScore}/140</span>`;
+          const passed = prog.bestScore !== null && prog.bestScore >= UNLOCK_MIN_SCORE;
+          statusHtml = `<span class="${passed ? "status-done" : "status-prog"}">${passed ? "✅" : "⚠️"} Skor terbaik: ${prog.bestScore}/140${passed ? "" : ` (butuh ≥ ${UNLOCK_MIN_SCORE})`}</span>`;
           btnLabel = "Ulangi / Lihat Hasil";
         } else if (st.answered > 0) {
           statusHtml = `<span class="status-prog">⏳ ${st.answered}/${totalQ} soal • Skor ${st.score}</span>`;
@@ -467,7 +492,7 @@
       }
 
       return `
-        <article class="pack-card">
+        <article class="pack-card${lockInfo.unlocked ? "" : " is-locked"}">
           <div class="pack-top">
             <span class="pack-num">Paket ${p.id} dari ${packs.length}</span>
             <span class="tier-badge tier-${p.tier}">${p.tier} • Lv.${p.level}</span>
@@ -476,14 +501,14 @@
           <p class="pack-desc">${p.description}</p>
           <div class="pack-meta">
             <span>📝 ${pgCount} PG + ${isianCount} Isian</span>
-            <span>🎯 Maks 140 Poin</span>
+            <span>${p.id > 1 ? `🔓 Syarat: TO ${p.id - 1} ≥ ${UNLOCK_MIN_SCORE}` : "🎯 Maks 140 Poin"}</span>
           </div>
           <div class="pack-progress-line"><div style="width:${pct}%"></div></div>
           <div class="pack-status-row">
             ${statusHtml}
             <span class="muted">${pct}%</span>
           </div>
-          <button class="btn btn-primary" data-start-pack="${p.id}" type="button">${btnLabel}</button>
+          <button class="btn ${lockInfo.unlocked ? "btn-primary" : "btn-ghost"}" data-start-pack="${p.id}" type="button" ${lockInfo.unlocked ? "" : "disabled"}>${btnLabel}</button>
         </article>
       `;
     }).join("");
@@ -515,10 +540,24 @@
     }
   }
 
-  // Open a Try Out Pack (requires participant username)
+  function isPackUnlocked(packId) {
+    if (packId <= 1) return true;
+    const prevProg = state.progress[packId - 1];
+    if (!prevProg || !prevProg.completed) return false;
+    const prevBest = prevProg.bestScore !== null && prevProg.bestScore !== undefined ? prevProg.bestScore : prevProg.lastScore;
+    return prevBest !== null && prevBest >= UNLOCK_MIN_SCORE;
+  }
+
+  // Open a Try Out Pack (requires participant username + sequential score >= 100)
   function openPack(packId) {
     if (!currentUsername) {
-      openUsernameModal(packId);
+      openUsernameModal(packId, true);
+      return;
+    }
+
+    if (!isPackUnlocked(packId)) {
+      alert(`Try Out ${packId} masih terkunci. Selesaikan Try Out ${packId - 1} dengan skor minimal ${UNLOCK_MIN_SCORE} untuk membukanya.`);
+      renderDashboard();
       return;
     }
 
@@ -550,6 +589,10 @@
   function startFreshPack(packId) {
     if (!currentUsername) {
       openUsernameModal(packId, true);
+      return;
+    }
+    if (!isPackUnlocked(packId)) {
+      alert(`Try Out ${packId} masih terkunci. Selesaikan Try Out ${packId - 1} dengan skor minimal ${UNLOCK_MIN_SCORE} untuk membukanya.`);
       return;
     }
     const pack = packs.find((p) => p.id === packId);
@@ -916,12 +959,16 @@
       `;
     }).join("");
 
-    // Next pack button
+    // Next pack button (requires bestScore >= UNLOCK_MIN_SCORE)
     const nextPack = packs.find((p) => p.id === pack.id + 1);
     const nextBtn = $("btnNextPack");
     if (nextPack) {
+      const canAdvance = prog.bestScore !== null && prog.bestScore >= UNLOCK_MIN_SCORE;
       nextBtn.classList.remove("hidden");
-      nextBtn.textContent = `Lanjut ke Try Out ${nextPack.id} →`;
+      nextBtn.disabled = !canAdvance;
+      nextBtn.textContent = canAdvance
+        ? `Lanjut ke Try Out ${nextPack.id} →`
+        : `🔒 Butuh skor ≥ ${UNLOCK_MIN_SCORE} untuk TO ${nextPack.id}`;
     } else {
       nextBtn.classList.add("hidden");
     }
