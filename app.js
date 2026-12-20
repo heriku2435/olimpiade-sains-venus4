@@ -61,8 +61,13 @@
     }
   }
 
-  function openUsernameModal(packId = null) {
+  function openUsernameModal(packId = null, required = false) {
     pendingPackId = packId;
+    const mustEnter = required || !currentUsername;
+    const closeBtn = $("btnCloseUsername");
+    const cancelBtn = $("btnCancelUsername");
+    if (closeBtn) closeBtn.classList.toggle("hidden", mustEnter);
+    if (cancelBtn) cancelBtn.classList.toggle("hidden", mustEnter);
     const inp = $("usernameInput");
     inp.value = currentUsername || "";
     openModal("modalUsername");
@@ -426,6 +431,10 @@
   }
 
   function startFreshPack(packId) {
+    if (!currentUsername) {
+      openUsernameModal(packId, true);
+      return;
+    }
     const pack = packs.find((p) => p.id === packId);
     if (!pack) return;
     const prevBest = state.progress[packId] ? state.progress[packId].bestScore : null;
@@ -592,6 +601,10 @@
   }
 
   function submitCurrentAnswer(forceSkip = false) {
+    if (!currentUsername) {
+      openUsernameModal(currentPack ? currentPack.id : null, true);
+      return;
+    }
     if (!currentPack) return;
     const prog = getPackProgress(currentPack.id);
     if (prog.answers[currentIndex]) return;
@@ -926,7 +939,11 @@
   });
 
   document.querySelectorAll("[data-close]").forEach((el) => {
-    el.addEventListener("click", () => closeModal(el.getAttribute("data-close")));
+    el.addEventListener("click", () => {
+      const targetId = el.getAttribute("data-close");
+      if (targetId === "modalUsername" && !currentUsername) return;
+      closeModal(targetId);
+    });
   });
 
   $("chkAutoRead").checked = state.voice.autoRead;
@@ -1079,8 +1096,11 @@
     }
   });
 
-  // Init
+  // Init: render UI and require participant username before starting
   updateUserChip();
   renderSyllabusModal();
   renderDashboard();
+  if (!currentUsername) {
+    openUsernameModal(null, true);
+  }
 })();
