@@ -250,32 +250,54 @@ function buildTodaySummaryText(rows: Record<string, unknown>[], dateLabel: strin
     : 0;
 
   const lines = [
-    `📊 <b>Progres Hari Ini</b> (${dateLabel} ${tzLabel})`,
-    ``,
+    `📊 <b>Ringkasan Hari Ini</b> (${dateLabel} ${tzLabel})`,
     `👥 Peserta aktif: <b>${byUser.size}</b>`,
     `🏁 TO selesai: <b>${completed.length}</b> (Lulus ≥100: <b>${passed.length}</b>)`,
     `🎯 Target harian (${DAILY_TARGET_TO} TO): <b>${completed.length >= DAILY_TARGET_TO ? "✅ Tercapai!" : `Kurang ${DAILY_TARGET_TO - completed.length} TO`}</b>`,
-    `📈 Rata-rata skor: <b>${completed.length > 0 ? avgScore : "-"}</b>`,
+    `📈 Rata-rata skor: <b>${completed.length > 0 ? `${avgScore} / 140` : "-"}</b>`,
     ``,
-    `<b>Rincian per Peserta:</b>`
+    `<b>Detail Perolehan TO per Peserta:</b>`
   ];
 
-  for (const [uname, list] of byUser.entries()) {
-    const done = list.filter((r) => r.completed);
+  const sortedUsers = [...byUser.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  for (const [uname, list] of sortedUsers) {
+    const sortedPacks = list.slice().sort((a, b) => Number(a.pack_id) - Number(b.pack_id));
+    const done = sortedPacks.filter((r) => Boolean(r.completed));
     const passCount = done.filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= UNLOCK_MIN_SCORE).length;
-    const detail = list
-      .map((r) => {
-        if (r.completed) {
-          const sc = Number(r.last_score ?? r.best_score ?? 0);
-          return `TO ${r.pack_id} (${sc}${sc >= UNLOCK_MIN_SCORE ? "✅" : "⚠️"})`;
-        }
+    const avgUser = done.length > 0
+      ? Math.round(done.reduce((s, r) => s + Number(r.last_score ?? r.best_score ?? 0), 0) / done.length)
+      : null;
+
+    lines.push(``);
+    lines.push(`👤 <b>Nama Peserta: ${escapeHtml(uname)}</b>`);
+    lines.push(`   Ringkasan: ${done.length} selesai | ${passCount} lulus${avgUser !== null ? ` | Rata-rata: <b>${avgUser}</b>` : ""}`);
+
+    sortedPacks.forEach((r, idx) => {
+      const pid = Number(r.pack_id);
+      const batch = Math.ceil(pid / 10);
+      if (r.completed) {
+        const lastSc = Number(r.last_score ?? r.best_score ?? 0);
+        const bestSc = Number(r.best_score ?? lastSc);
+        const isPassed = bestSc >= UNLOCK_MIN_SCORE;
+        const b = Number(r.correct_count ?? 0);
+        const s = Number(r.wrong_count ?? 0);
+        const k = Number(r.skip_count ?? 0);
+        const dur = formatDuration(Number(r.elapsed_sec ?? 0));
+        lines.push(`   ${idx + 1}. <b>Batch ${batch} • TO ${pid}</b> — Skor: <b>${lastSc}/140</b> (Terbaik: ${bestSc}) ${isPassed ? "✅ LULUS" : "⚠️ Belum"}`);
+        lines.push(`      B: ${b} | S: ${s} | K: ${k} | Durasi: ${dur}`);
+      } else {
         const answered = r.answers && typeof r.answers === "object" ? Object.keys(r.answers).length : 0;
-        return `TO ${r.pack_id} (${answered}/35⏳)`;
-      })
-      .join(", ");
-    lines.push(`• <b>${escapeHtml(uname)}</b> — ${done.length} selesai, ${passCount} lulus\n  ${detail}`);
+        const dur = formatDuration(Number(r.elapsed_sec ?? 0));
+        lines.push(`   ${idx + 1}. <b>Batch ${batch} • TO ${pid}</b> — Sedang dikerjakan (${answered}/35 soal, ${dur}) ⏳`);
+      }
+    });
   }
-  return lines.join("\n");
+
+  let output = lines.join("\n");
+  if (output.length > 3950) {
+    output = output.slice(0, 3900) + "\n\n<i>...(sebagian daftar dipotong karena batas pesan Telegram)</i>";
+  }
+  return output;
 }
 
 function buildAllBatchProgressText(rows: Record<string, unknown>[]): string {
