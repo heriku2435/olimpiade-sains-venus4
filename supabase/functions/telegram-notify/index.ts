@@ -1,14 +1,13 @@
 // Supabase Edge Function: telegram-notify
-// Fitur:
+// Fitur lengkap:
 // 1. Konfigurasi tersimpan aman di tabel `public.telegram_settings` (RLS tertutup dari anon).
-// 2. Mendukung BANYAK penerima Telegram (chat_ids: pribadi & grup).
-// 3. Mode:
-//    - "get_settings"  (x-admin-secret): ambil status & daftar chat_ids (token dimasking)
-//    - "save_settings" (x-admin-secret): simpan token, chat_ids, zona waktu, jam rekap
-//    - "test"          (x-admin-secret): kirim pesan tes ke seluruh penerima
-//    - "completion"    (publik): kirim notifikasi saat peserta menyelesaikan Try Out
-//    - "daily_recap"   (x-recap-secret / x-admin-secret): rekap harian pukul 22:00
-//    - Telegram Webhook (update.message): balas otomatis `/start` & `/chatid` agar mudah didaftarkan
+// 2. Mendukung BANYAK penerima Telegram (`chat_ids`: pribadi & grup).
+// 3. Pengingat & Rekap Otomatis (WITA / UTC+8 default):
+//    - "morning_check"   (10:00): kirim pengingat jika belum ada TO selesai hari ini (== 0)
+//    - "afternoon_check" (16:00): kirim pengingat jika TO selesai hari ini < 5
+//    - "daily_recap"     (22:00): kirim rekapitulasi harian lengkap
+// 4. Menu Bot Interaktif (Inline Keyboard + Commands: /start, /menu, /hariini, /progres, /skor, /target, /chatid)
+// 5. Admin API: "get_settings", "save_settings", "test", "reset_progress", "set_webhook"
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -29,6 +28,9 @@ const ADMIN_SECRET = Deno.env.get("TELEGRAM_ADMIN_SECRET") || Deno.env.get("TELE
 const RECAP_SECRET = Deno.env.get("TELEGRAM_RECAP_SECRET") || ADMIN_SECRET;
 const DEFAULT_TZ_OFFSET = Number(Deno.env.get("TZ_OFFSET_HOURS") || "8");
 const ADMIN_USERNAME = "athafareen706";
+const DAILY_TARGET_TO = 5;
+const TOTAL_PACKS = 70;
+const UNLOCK_MIN_SCORE = 100;
 
 function jsonResp(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -109,30 +111,59 @@ async function loadSettings() {
   };
 }
 
-async function sendToChatId(botToken: string, chatId: string, htmlText: string) {
-  const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
+function buildMainMenuKeyboard() {
+  return {
+    inline_keyboard: [
+      [
+        { text: "📊 Progres Hari Ini", callback_data: "menu:hariini" },
+        { text: "🎯 Target Harian", callback_data: "menu:target" }
+      ],
+      [
+        { text: "🏆 Progres 7 Batch", callback_data: "menu:progres" },
+        { text: "📈 Skor & Terbaru", callback_data: "menu:skor" }
+      ],
+      [
+        { text: "🆔 Chat ID Saya", callback_data: "menu:chatid" }
+      ]
+    ]
+  };
+}
+
+async function telegramApi(botToken: string, method: string, payload: Record<string, unknown>) {
+  const url = `https://api.telegram.org/bot${botToken}/${method}`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text: htmlText,
-      parse_mode: "HTML",
-      disable_web_page_preview: true
-    })
+    body: JSON.stringify(payload)
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
-    throw new Error(`chat_id ${chatId}: ${res.status} ${body}`);
+    throw new Error(`${method} ${res.status}: ${body}`);
   }
   return await res.json();
 }
 
-async function broadcastTelegram(botToken: string, chatIds: string[], htmlText: string) {
+async function sendToChatId(botToken: string, chatId: string, htmlText: string, replyMarkup?: unknown) {
+  const payload: Record<string, unknown> = {
+    chat_id: chatId,
+    text: htmlText,
+    parse_mode: "HTML",
+    disable_web_page_preview: true
+  };
+  if (replyMarkup) payload.reply_markup = replyMarkup;
+  try {
+    return await telegramApi(botToken, "sendMessage", payload);
+  } catch (err) {
+    throw new Error(`chat_id ${chatId}: ${err}`);
+  }
+}
+
+async function broadcastTelegram(botToken: string, chatIds: string[], htmlText: string, withMenu = false) {
   if (!botToken) throw new Error("Bot Token Telegram belum dikonfigurasi.");
   if (!chatIds || chatIds.length === 0) throw new Error("Daftar Chat ID penerima masih kosong.");
 
-  const results = await Promise.allSettled(chatIds.map((cid) => sendToChatId(botToken, cid, htmlText)));
+  const markup = withMenu ? buildMainMenuKeyboard() : undefined;
+  const results = await Promise.allSettled(chatIds.map((cid) => sendToChatId(botToken, cid, htmlText, markup)));
   const sent: string[] = [];
   const failed: { chat_id: string; error: string }[] = [];
 
@@ -161,9 +192,172 @@ function getTodayWindowUtcIso(offsetHours: number) {
   };
 }
 
+function getTzLabel(offsetHours: number): string {
+  return offsetHours === 7 ? "WIB" : offsetHours === 9 ? "WIT" : "WITA";
+}
+
+async function fetchTodayRows(offsetHours: number) {
+  const supabase = getSupabaseAdmin();
+  const { startIso, endIso, dateLabel } = getTodayWindowUtcIso(offsetHours);
+  const { data, error } = await supabase
+    .from("participant_progress")
+    .select("*")
+    .gte("updated_at", startIso)
+    .lt("updated_at", endIso)
+    .order("updated_at", { ascending: true });
+
+  if (error) throw new Error(`Supabase query error: ${error.message}`);
+  const rows = (data || []).filter(
+    (r) => String(r.username || "").trim().toLowerCase() !== ADMIN_USERNAME
+  );
+  return { rows, dateLabel, tzLabel: getTzLabel(offsetHours) };
+}
+
+async function fetchAllParticipantRows() {
+  const supabase = getSupabaseAdmin();
+  const { data, error } = await supabase
+    .from("participant_progress")
+    .select("*")
+    .order("updated_at", { ascending: false });
+
+  if (error) throw new Error(`Supabase query error: ${error.message}`);
+  return (data || []).filter(
+    (r) => String(r.username || "").trim().toLowerCase() !== ADMIN_USERNAME
+  );
+}
+
+function buildTodaySummaryText(rows: Record<string, unknown>[], dateLabel: string, tzLabel: string): string {
+  if (rows.length === 0) {
+    return [
+      `📊 <b>Progres Hari Ini</b> (${dateLabel} ${tzLabel})`,
+      ``,
+      `Belum ada Try Out yang dikerjakan hari ini.`,
+      `🎯 Target harian: <b>0 / ${DAILY_TARGET_TO} TO</b>`
+    ].join("\n");
+  }
+
+  const byUser = new Map<string, Record<string, unknown>[]>();
+  for (const r of rows) {
+    const u = String(r.username);
+    if (!byUser.has(u)) byUser.set(u, []);
+    byUser.get(u)!.push(r);
+  }
+
+  const completed = rows.filter((r) => Boolean(r.completed));
+  const passed = completed.filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= UNLOCK_MIN_SCORE);
+  const avgScore = completed.length > 0
+    ? Math.round(completed.reduce((s, r) => s + Number(r.last_score ?? r.best_score ?? 0), 0) / completed.length)
+    : 0;
+
+  const lines = [
+    `📊 <b>Progres Hari Ini</b> (${dateLabel} ${tzLabel})`,
+    ``,
+    `👥 Peserta aktif: <b>${byUser.size}</b>`,
+    `🏁 TO selesai: <b>${completed.length}</b> (Lulus ≥100: <b>${passed.length}</b>)`,
+    `🎯 Target harian (${DAILY_TARGET_TO} TO): <b>${completed.length >= DAILY_TARGET_TO ? "✅ Tercapai!" : `Kurang ${DAILY_TARGET_TO - completed.length} TO`}</b>`,
+    `📈 Rata-rata skor: <b>${completed.length > 0 ? avgScore : "-"}</b>`,
+    ``,
+    `<b>Rincian per Peserta:</b>`
+  ];
+
+  for (const [uname, list] of byUser.entries()) {
+    const done = list.filter((r) => r.completed);
+    const passCount = done.filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= UNLOCK_MIN_SCORE).length;
+    const detail = list
+      .map((r) => {
+        if (r.completed) {
+          const sc = Number(r.last_score ?? r.best_score ?? 0);
+          return `TO ${r.pack_id} (${sc}${sc >= UNLOCK_MIN_SCORE ? "✅" : "⚠️"})`;
+        }
+        const answered = r.answers && typeof r.answers === "object" ? Object.keys(r.answers).length : 0;
+        return `TO ${r.pack_id} (${answered}/35⏳)`;
+      })
+      .join(", ");
+    lines.push(`• <b>${escapeHtml(uname)}</b> — ${done.length} selesai, ${passCount} lulus\n  ${detail}`);
+  }
+  return lines.join("\n");
+}
+
+function buildAllBatchProgressText(rows: Record<string, unknown>[]): string {
+  const completed = rows.filter((r) => Boolean(r.completed));
+  const passed = completed.filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= UNLOCK_MIN_SCORE);
+  const users = [...new Set(rows.map((r) => String(r.username)))];
+
+  const batchLines: string[] = [];
+  for (let b = 1; b <= 7; b++) {
+    const start = (b - 1) * 10 + 1;
+    const end = b * 10;
+    const bRows = completed.filter((r) => Number(r.pack_id) >= start && Number(r.pack_id) <= end);
+    const bPass = bRows.filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= UNLOCK_MIN_SCORE).length;
+    const uniquePass = new Set(
+      bRows
+        .filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= UNLOCK_MIN_SCORE)
+        .map((r) => `${r.username}:${r.pack_id}`)
+    ).size;
+    batchLines.push(`• Batch ${b} (TO ${start}–${end}): <b>${bRows.length}</b> selesai | <b>${uniquePass || bPass}</b> lulus`);
+  }
+
+  return [
+    `🏆 <b>Ringkasan Progres 7 Batch</b>`,
+    ``,
+    `👥 Total peserta terdaftar: <b>${users.length}</b>`,
+    `✅ Total paket selesai: <b>${completed.length}</b>`,
+    `🥇 Total lulus (≥ 100): <b>${passed.length}</b> (dari target ${TOTAL_PACKS} TO/peserta)`,
+    ``,
+    ...batchLines
+  ].join("\n");
+}
+
+function buildScoreSummaryText(rows: Record<string, unknown>[]): string {
+  const completed = rows.filter((r) => Boolean(r.completed));
+  if (completed.length === 0) {
+    return `📈 <b>Statistik Skor</b>\n\nBelum ada Try Out yang selesai dikerjakan.`;
+  }
+
+  const bestOverall = Math.max(...completed.map((r) => Number(r.best_score ?? r.last_score ?? 0)));
+  const avgOverall = Math.round(
+    completed.reduce((s, r) => s + Number(r.best_score ?? r.last_score ?? 0), 0) / completed.length
+  );
+  const recent = completed.slice(0, 6).map((r) => {
+    const sc = Number(r.last_score ?? r.best_score ?? 0);
+    return `• <b>${escapeHtml(r.username)}</b> — TO ${r.pack_id}: <b>${sc}/140</b> ${sc >= UNLOCK_MIN_SCORE ? "✅" : "⚠️"}`;
+  });
+
+  return [
+    `📈 <b>Statistik Skor &amp; Hasil Terbaru</b>`,
+    ``,
+    `🥇 Skor tertinggi: <b>${bestOverall} / 140</b>`,
+    `📊 Rata-rata skor terbaik: <b>${avgOverall} / 140</b>`,
+    ``,
+    `<b>6 Hasil Terbaru:</b>`,
+    ...recent
+  ].join("\n");
+}
+
+function buildTargetStatusText(rows: Record<string, unknown>[], dateLabel: string, tzLabel: string): string {
+  const completed = rows.filter((r) => Boolean(r.completed));
+  const doneCount = completed.length;
+  const remaining = Math.max(0, DAILY_TARGET_TO - doneCount);
+  const pct = Math.min(100, Math.round((doneCount / DAILY_TARGET_TO) * 100));
+  const barFilled = Math.round((pct / 100) * 10);
+  const bar = "🟩".repeat(barFilled) + "⬜".repeat(10 - barFilled);
+
+  return [
+    `🎯 <b>Status Target Harian (${dateLabel} ${tzLabel})</b>`,
+    ``,
+    `${bar} <b>${pct}%</b>`,
+    `Selesai hari ini: <b>${doneCount} / ${DAILY_TARGET_TO} TO</b>`,
+    remaining === 0
+      ? `🎉 Hebat! Target harian sudah tercapai!`
+      : `⏳ Masih kurang <b>${remaining} TO</b> lagi untuk mencapai target hari ini.`,
+    ``,
+    `<i>Jadwal pengingat otomatis: 10:00 (jika 0 TO), 16:00 (jika &lt; 5 TO), 22:00 (rekap harian).</i>`
+  ].join("\n");
+}
+
 function formatCompletionMessage(p: Record<string, unknown>): string {
   const statusIcon = p.passed ? "✅ LULUS (≥ 100)" : "⚠️ Belum Lulus (< 100)";
-  const totalPacks = Number(p.total_packs || 70);
+  const totalPacks = Number(p.total_packs || TOTAL_PACKS);
   const acc = Number(p.accuracy ?? 0);
   return [
     `🏁 <b>Try Out Selesai — Sains Level C</b>`,
@@ -183,84 +377,114 @@ function formatCompletionMessage(p: Record<string, unknown>): string {
   ].join("\n");
 }
 
+async function handleMorningCheck() {
+  const settings = await loadSettings();
+  if (!settings.enabled) return { sent: [], failed: [], skipped: "disabled" };
+
+  const { rows, dateLabel, tzLabel } = await fetchTodayRows(settings.tz_offset_hours);
+  const completedCount = rows.filter((r) => Boolean(r.completed)).length;
+  const activeCount = rows.length;
+
+  if (activeCount > 0) {
+    return { sent: [], failed: [], skipped: "already_active", active_count: activeCount, completed_count: completedCount };
+  }
+
+  const msg = [
+    `⏰ <b>Pengingat Pagi (10:00 ${tzLabel}) — ${dateLabel}</b>`,
+    ``,
+    `Belum ada Try Out yang dikerjakan hari ini.`,
+    `Yuk mulai latihan sekarang agar target harian <b>${DAILY_TARGET_TO} TO</b> bisa tercapai dengan santai! 💪`,
+    ``,
+    `Gunakan tombol menu di bawah untuk mengecek progres terbaru.`
+  ].join("\n");
+
+  const res = await broadcastTelegram(settings.bot_token, settings.chat_ids, msg, true);
+  return { ...res, triggered: true, active_count: activeCount, completed_count: completedCount };
+}
+
+async function handleAfternoonCheck() {
+  const settings = await loadSettings();
+  if (!settings.enabled) return { sent: [], failed: [], skipped: "disabled" };
+
+  const { rows, dateLabel, tzLabel } = await fetchTodayRows(settings.tz_offset_hours);
+  const completedCount = rows.filter((r) => Boolean(r.completed)).length;
+
+  if (completedCount >= DAILY_TARGET_TO) {
+    return { sent: [], failed: [], skipped: "target_reached", completed_count: completedCount };
+  }
+
+  const remaining = DAILY_TARGET_TO - completedCount;
+  const msg = [
+    `🔔 <b>Pengingat Sore (16:00 ${tzLabel}) — ${dateLabel}</b>`,
+    ``,
+    `Jumlah Try Out yang selesai hari ini baru <b>${completedCount} / ${DAILY_TARGET_TO} TO</b>.`,
+    `Masih kurang <b>${remaining} TO</b> lagi sebelum rekap harian pukul 22:00!`,
+    ``,
+    `Semangat menyelesaikan target hari ini! 🚀`
+  ].join("\n");
+
+  const res = await broadcastTelegram(settings.bot_token, settings.chat_ids, msg, true);
+  return { ...res, triggered: true, completed_count: completedCount, remaining };
+}
+
 async function handleDailyRecap() {
   const settings = await loadSettings();
-  if (!settings.enabled) {
-    return { sent: [], failed: [], skipped: "disabled" };
-  }
+  if (!settings.enabled) return { sent: [], failed: [], skipped: "disabled" };
 
-  const supabase = getSupabaseAdmin();
-  const { startIso, endIso, dateLabel } = getTodayWindowUtcIso(settings.tz_offset_hours);
-  const tzLabel = settings.tz_offset_hours === 7 ? "WIB" : settings.tz_offset_hours === 9 ? "WIT" : "WITA";
+  const { rows, dateLabel, tzLabel } = await fetchTodayRows(settings.tz_offset_hours);
   const timeLabel = `${String(settings.recap_hour).padStart(2, "0")}:${String(settings.recap_minute).padStart(2, "0")} ${tzLabel}`;
+  const header = `📅 <b>Rekap Harian Try Out Sains Level C</b>\nTanggal: <b>${dateLabel}</b> (${timeLabel})\n\n`;
+  const body = buildTodaySummaryText(rows, dateLabel, tzLabel);
+  const res = await broadcastTelegram(settings.bot_token, settings.chat_ids, header + body, true);
+  return { ...res, rows: rows.length };
+}
 
-  const { data, error } = await supabase
-    .from("participant_progress")
-    .select("*")
-    .gte("updated_at", startIso)
-    .lt("updated_at", endIso)
-    .order("updated_at", { ascending: true });
-
-  if (error) {
-    throw new Error(`Supabase query error: ${error.message}`);
+async function handleMenuAction(botToken: string, chatId: string, action: string, tzOffset: number) {
+  if (action === "chatid") {
+    await sendToChatId(
+      botToken,
+      chatId,
+      [
+        `🆔 <b>Chat ID Telegram Kamu:</b> <code>${chatId}</code>`,
+        ``,
+        `Berikan Chat ID ini kepada Admin (<b>athafareen706</b>) agar dapat menerima notifikasi otomatis.`
+      ].join("\n"),
+      buildMainMenuKeyboard()
+    );
+    return;
   }
 
-  const rows = (data || []).filter(
-    (r) => String(r.username || "").trim().toLowerCase() !== ADMIN_USERNAME
-  );
-
-  if (rows.length === 0) {
-    const emptyMsg = [
-      `📅 <b>Rekap Harian Try Out Sains Level C</b>`,
-      `Tanggal: <b>${dateLabel}</b> (${timeLabel})`,
-      ``,
-      `Belum ada aktivitas pengerjaan Try Out hari ini.`
-    ].join("\n");
-    return await broadcastTelegram(settings.bot_token, settings.chat_ids, emptyMsg);
+  if (action === "hariini") {
+    const { rows, dateLabel, tzLabel } = await fetchTodayRows(tzOffset);
+    await sendToChatId(botToken, chatId, buildTodaySummaryText(rows, dateLabel, tzLabel), buildMainMenuKeyboard());
+    return;
   }
 
-  const byUser = new Map<string, typeof rows>();
-  for (const r of rows) {
-    const u = String(r.username);
-    if (!byUser.has(u)) byUser.set(u, []);
-    byUser.get(u)!.push(r);
+  if (action === "target") {
+    const { rows, dateLabel, tzLabel } = await fetchTodayRows(tzOffset);
+    await sendToChatId(botToken, chatId, buildTargetStatusText(rows, dateLabel, tzLabel), buildMainMenuKeyboard());
+    return;
   }
 
-  const completed = rows.filter((r) => Boolean(r.completed));
-  const passed = completed.filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= 100);
-  const avgScore = completed.length > 0
-    ? Math.round(completed.reduce((s, r) => s + Number(r.last_score ?? r.best_score ?? 0), 0) / completed.length)
-    : 0;
+  if (action === "progres") {
+    const rows = await fetchAllParticipantRows();
+    await sendToChatId(botToken, chatId, buildAllBatchProgressText(rows), buildMainMenuKeyboard());
+    return;
+  }
 
-  const lines = [
-    `📅 <b>Rekap Harian Try Out Sains Level C</b>`,
-    `Tanggal: <b>${dateLabel}</b> (${timeLabel})`,
+  if (action === "skor") {
+    const rows = await fetchAllParticipantRows();
+    await sendToChatId(botToken, chatId, buildScoreSummaryText(rows), buildMainMenuKeyboard());
+    return;
+  }
+
+  const welcome = [
+    `🤖 <b>Menu Informasi Bot Olimpiade Sains Level C</b>`,
+    `Pilih informasi yang ingin kamu ketahui:`,
     ``,
-    `👥 Peserta aktif hari ini: <b>${byUser.size}</b>`,
-    `🏁 TO selesai hari ini: <b>${completed.length}</b> (Lulus ≥100: <b>${passed.length}</b>)`,
-    `📈 Rata-rata skor hari ini: <b>${completed.length > 0 ? avgScore : "-"}</b>`,
-    ``,
-    `<b>Rincian per Peserta:</b>`
-  ];
-
-  for (const [uname, list] of byUser.entries()) {
-    const done = list.filter((r) => r.completed);
-    const passCount = done.filter((r) => Number(r.best_score ?? r.last_score ?? -999) >= 100).length;
-    const detail = list
-      .map((r) => {
-        if (r.completed) {
-          const sc = Number(r.last_score ?? r.best_score ?? 0);
-          return `TO ${r.pack_id} (${sc}${sc >= 100 ? "✅" : "⚠️"})`;
-        }
-        const answered = r.answers ? Object.keys(r.answers).length : 0;
-        return `TO ${r.pack_id} (${answered}/35⏳)`;
-      })
-      .join(", ");
-    lines.push(`• <b>${escapeHtml(uname)}</b> — ${done.length} selesai, ${passCount} lulus\n  ${detail}`);
-  }
-
-  const res = await broadcastTelegram(settings.bot_token, settings.chat_ids, lines.join("\n"));
-  return { ...res, users: byUser.size, rows: rows.length };
+    `🆔 Chat ID kamu: <code>${chatId}</code>`
+  ].join("\n");
+  await sendToChatId(botToken, chatId, welcome, buildMainMenuKeyboard());
 }
 
 Deno.serve(async (req) => {
@@ -270,24 +494,60 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json().catch(() => ({}));
 
-    // Handle optional Telegram Bot Webhook so any user can send /start or /chatid
+    // 1. Handle Telegram Inline Keyboard callback_query
+    if (body?.callback_query?.id) {
+      const cb = body.callback_query;
+      const settings = await loadSettings();
+      const chatId = String(cb.message?.chat?.id || cb.from?.id || "");
+      const dataStr = String(cb.data || "");
+      if (settings.bot_token) {
+        await telegramApi(settings.bot_token, "answerCallbackQuery", { callback_query_id: cb.id }).catch(() => {});
+        const action = dataStr.startsWith("menu:") ? dataStr.slice(5) : "menu";
+        if (chatId) {
+          await handleMenuAction(settings.bot_token, chatId, action, settings.tz_offset_hours).catch(() => {});
+        }
+      }
+      return jsonResp({ ok: true, mode: "callback_query", data: dataStr });
+    }
+
+    // 2. Handle Telegram Bot text commands (/start, /menu, /hariini, /target, /progres, /skor, /chatid)
     if (body?.message?.chat?.id !== undefined) {
       const chatId = String(body.message.chat.id);
+      const rawText = String(body.message.text || "").trim().toLowerCase();
+      const cmd = rawText.split(/\s+/)[0].split("@")[0];
       const settings = await loadSettings();
-      const firstName = escapeHtml(body.message.from?.first_name || "Pengguna");
       if (settings.bot_token) {
-        const reply = [
-          `👋 Halo <b>${firstName}</b>!`,
-          `Chat ID Telegram kamu adalah: <code>${chatId}</code>`,
-          ``,
-          `Berikan Chat ID ini kepada Admin (<b>athafareen706</b>) agar dapat menerima notifikasi hasil Try Out & rekap harian pukul 22:00.`
-        ].join("\n");
-        await sendToChatId(settings.bot_token, chatId, reply).catch(() => {});
+        let action = "menu";
+        if (cmd === "/hariini") action = "hariini";
+        else if (cmd === "/target") action = "target";
+        else if (cmd === "/progres") action = "progres";
+        else if (cmd === "/skor") action = "skor";
+        else if (cmd === "/chatid") action = "chatid";
+        await handleMenuAction(settings.bot_token, chatId, action, settings.tz_offset_hours).catch(() => {});
       }
-      return jsonResp({ ok: true, mode: "webhook", chat_id: chatId });
+      return jsonResp({ ok: true, mode: "webhook", chat_id: chatId, cmd });
     }
 
     const mode = String(body.mode || "completion");
+
+    if (mode === "set_webhook") {
+      if (!verifyAdminSecret(req)) return jsonResp({ ok: false, error: "PIN/Secret Admin salah." }, 401);
+      const s = await loadSettings();
+      if (!s.bot_token) return jsonResp({ ok: false, error: "Bot Token belum tersimpan." }, 400);
+      const webhookUrl = String(body.webhook_url || `${SUPABASE_URL}/functions/v1/telegram-notify`);
+      const whRes = await telegramApi(s.bot_token, "setWebhook", { url: webhookUrl });
+      const cmdRes = await telegramApi(s.bot_token, "setMyCommands", {
+        commands: [
+          { command: "menu", description: "Tampilkan menu utama informasi" },
+          { command: "hariini", description: "Progres Try Out hari ini" },
+          { command: "target", description: "Status target harian (5 TO)" },
+          { command: "progres", description: "Ringkasan progres 7 Batch" },
+          { command: "skor", description: "Skor tertinggi & hasil terbaru" },
+          { command: "chatid", description: "Lihat Chat ID Telegram saya" }
+        ]
+      });
+      return jsonResp({ ok: true, mode, webhookUrl, webhook: whRes, commands: cmdRes });
+    }
 
     if (mode === "get_settings") {
       if (!verifyAdminSecret(req)) return jsonResp({ ok: false, error: "PIN/Secret Admin salah." }, 401);
@@ -349,9 +609,11 @@ Deno.serve(async (req) => {
       const testMsg = [
         `✅ <b>Tes Notifikasi Bot Telegram Berhasil!</b>`,
         `Try Out Olimpiade Sains Level C — Venus ke-4 2026`,
-        `Total penerima aktif: <b>${chatIds.length}</b> Chat ID.`
+        `Total penerima aktif: <b>${chatIds.length}</b> Chat ID.`,
+        ``,
+        `Gunakan menu di bawah untuk cek informasi progres kapan saja:`
       ].join("\n");
-      const res = await broadcastTelegram(token, chatIds, testMsg);
+      const res = await broadcastTelegram(token, chatIds, testMsg, true);
       return jsonResp({ ok: true, mode, ...res });
     }
 
@@ -376,6 +638,18 @@ Deno.serve(async (req) => {
       return jsonResp({ ok: true, mode, scope: "user", username: targetUser });
     }
 
+    if (mode === "morning_check") {
+      if (!verifyRecapSecret(req)) return jsonResp({ ok: false, error: "Unauthorized" }, 401);
+      const result = await handleMorningCheck();
+      return jsonResp({ ok: true, mode, ...result });
+    }
+
+    if (mode === "afternoon_check") {
+      if (!verifyRecapSecret(req)) return jsonResp({ ok: false, error: "Unauthorized" }, 401);
+      const result = await handleAfternoonCheck();
+      return jsonResp({ ok: true, mode, ...result });
+    }
+
     if (mode === "daily_recap") {
       if (!verifyRecapSecret(req)) return jsonResp({ ok: false, error: "Unauthorized" }, 401);
       const result = await handleDailyRecap();
@@ -392,7 +666,7 @@ Deno.serve(async (req) => {
       return jsonResp({ ok: true, mode: "completion", skipped: "disabled" });
     }
     const msg = formatCompletionMessage(body);
-    const res = await broadcastTelegram(s.bot_token, s.chat_ids, msg);
+    const res = await broadcastTelegram(s.bot_token, s.chat_ids, msg, true);
     return jsonResp({ ok: true, mode: "completion", ...res });
   } catch (err) {
     return jsonResp({ ok: false, error: String(err) }, 500);

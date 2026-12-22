@@ -1,26 +1,50 @@
-name: Telegram Daily Recap (22:00 WITA)
+name: Telegram Notifications & Daily Recap (WITA)
 
 on:
   schedule:
-    # 14:00 UTC = 22:00 WITA (UTC+8)
-    # Jika ingin 22:00 WIB (UTC+7), ubah menjadi: '0 15 * * *'
+    # 02:00 UTC = 10:00 WITA (UTC+8) -> cek jika belum ada TO dikerjakan
+    - cron: '0 2 * * *'
+    # 08:00 UTC = 16:00 WITA (UTC+8) -> cek jika TO selesai < 5
+    - cron: '0 8 * * *'
+    # 14:00 UTC = 22:00 WITA (UTC+8) -> rekap harian lengkap
     - cron: '0 14 * * *'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Pilih mode pengiriman'
+        required: true
+        default: 'daily_recap'
+        type: choice
+        options:
+          - morning_check
+          - afternoon_check
+          - daily_recap
 
 jobs:
-  send-recap:
+  notify:
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger Supabase Edge Function telegram-notify (daily_recap)
+      - name: Determine mode
+        id: pick
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "mode=${{ inputs.mode }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 2 * * *" ]; then
+            echo "mode=morning_check" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 8 * * *" ]; then
+            echo "mode=afternoon_check" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=daily_recap" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trigger Supabase Edge Function telegram-notify
         env:
           TELEGRAM_NOTIFY_URL: ${{ secrets.TELEGRAM_NOTIFY_URL }}
           TELEGRAM_RECAP_SECRET: ${{ secrets.TELEGRAM_RECAP_SECRET }}
+          MODE: ${{ steps.pick.outputs.mode }}
         run: |
-          if [ -z "$TELEGRAM_NOTIFY_URL" ]; then
-            echo "TELEGRAM_NOTIFY_URL belum diatur di GitHub Secrets."
-            exit 1
-          fi
-          curl -fsS -X POST "$TELEGRAM_NOTIFY_URL" \
+          ENDPOINT="${TELEGRAM_NOTIFY_URL:-https://tmfqzvdxldjuktuorqfn.supabase.co/functions/v1/telegram-notify}"
+          curl -fsS -X POST "$ENDPOINT" \
             -H "Content-Type: application/json" \
             -H "x-recap-secret: ${TELEGRAM_RECAP_SECRET}" \
-            -d '{"mode":"daily_recap"}'
+            -d "{\"mode\":\"${MODE}\"}"
