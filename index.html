@@ -41,9 +41,10 @@
             <div class="hero-pill">Persiapan Olimpiade IPA Kelas 5–6</div>
             <h1>Latihan Berjenjang dari Pemula hingga Mahir</h1>
             <p class="hero-desc">
-              10 paket Try Out lengkap sesuai kisi-kisi resmi <strong>Sains / IPA Level C</strong>.
+              <strong>70 paket Try Out</strong> dalam <strong>7 Batch</strong> (10 TO per batch) sesuai kisi-kisi resmi <strong>Sains / IPA Level C</strong>.
               Setiap paket terdiri dari <strong>30 Pilihan Ganda</strong> dan <strong>5 Isian Singkat</strong>
               dengan pembahasan teks &amp; <strong>suara otomatis</strong> setelah setiap jawaban.
+              Luluskan semua TO di satu batch (skor min. <strong>100</strong>) untuk membuka batch berikutnya.
             </p>
             <div class="scoring-strip">
               <div class="score-rule rule-correct">✅ Benar <strong>+4</strong></div>
@@ -55,15 +56,21 @@
           <div class="hero-stats" id="heroStats"></div>
         </div>
 
+        <div class="batch-bar" aria-label="Pilih Batch Try Out">
+          <div class="batch-tabs" id="batchTabs"></div>
+        </div>
+
+        <div class="batch-notice hidden" id="batchNotice"></div>
+
         <div class="filter-bar">
           <div class="filter-tabs" id="levelFilters">
             <button class="filter-tab active" data-tier="all" type="button">Semua (10)</button>
-            <button class="filter-tab" data-tier="Pemula" type="button">🌱 Pemula (TO 1–3)</button>
-            <button class="filter-tab" data-tier="Menengah" type="button">⚡ Menengah (TO 4–6)</button>
-            <button class="filter-tab" data-tier="Lanjutan" type="button">🔥 Lanjutan (TO 7–8)</button>
-            <button class="filter-tab" data-tier="Mahir" type="button">👑 Mahir (TO 9–10)</button>
+            <button class="filter-tab" data-tier="Pemula" type="button">🌱 Pemula</button>
+            <button class="filter-tab" data-tier="Menengah" type="button">⚡ Menengah</button>
+            <button class="filter-tab" data-tier="Lanjutan" type="button">🔥 Lanjutan</button>
+            <button class="filter-tab" data-tier="Mahir" type="button">👑 Mahir</button>
           </div>
-          <button class="btn-text-danger" id="btnResetProgress" type="button">Reset Progres</button>
+          <button class="btn-text-danger hidden" id="btnResetProgress" type="button" title="Khusus Admin">Reset Progres</button>
         </div>
 
         <div class="pack-grid" id="packGrid"></div>
@@ -293,6 +300,7 @@
           <div class="admin-actions">
             <button class="btn btn-primary" id="btnAdminRefresh" type="button">🔄 Muat Ulang Data</button>
             <button class="btn btn-accent" id="btnAdminExport" type="button">📥 Unduh CSV</button>
+            <button class="btn btn-danger" id="btnAdminResetAll" type="button" title="Hapus seluruh progres semua peserta di Supabase">🧹 Reset Semua Progres</button>
             <button class="btn btn-ghost" id="btnAdminLogout" type="button">Ganti Username</button>
           </div>
         </div>
@@ -307,18 +315,9 @@
             placeholder="Cari username peserta..."
             autocomplete="off"
           />
+          <select id="adminBatchFilter" class="select-input" title="Pilih Batch untuk matriks ringkasan"></select>
           <select id="adminPackFilter" class="select-input">
-            <option value="all">Semua Try Out (1–10)</option>
-            <option value="1">Try Out 1</option>
-            <option value="2">Try Out 2</option>
-            <option value="3">Try Out 3</option>
-            <option value="4">Try Out 4</option>
-            <option value="5">Try Out 5</option>
-            <option value="6">Try Out 6</option>
-            <option value="7">Try Out 7</option>
-            <option value="8">Try Out 8</option>
-            <option value="9">Try Out 9</option>
-            <option value="10">Try Out 10</option>
+            <option value="all">Semua Try Out (1–70)</option>
           </select>
           <select id="adminStatusFilter" class="select-input">
             <option value="all">Semua Status</option>
@@ -329,27 +328,10 @@
         </div>
 
         <div class="card admin-table-card">
-          <h3>📊 Ringkasan Skor per Peserta (TO 1–10)</h3>
+          <h3 id="adminMatrixTitle">📊 Ringkasan Skor per Peserta — Batch 1 (TO 1–10)</h3>
           <div class="table-wrap">
             <table class="admin-table" id="adminMatrixTable">
-              <thead>
-                <tr>
-                  <th>Username</th>
-                  <th>TO 1</th>
-                  <th>TO 2</th>
-                  <th>TO 3</th>
-                  <th>TO 4</th>
-                  <th>TO 5</th>
-                  <th>TO 6</th>
-                  <th>TO 7</th>
-                  <th>TO 8</th>
-                  <th>TO 9</th>
-                  <th>TO 10</th>
-                  <th>Lulus ≥100</th>
-                  <th>Rata-rata</th>
-                  <th>Update Terakhir</th>
-                </tr>
-              </thead>
+              <thead id="adminMatrixHead"></thead>
               <tbody id="adminMatrixBody"></tbody>
             </table>
           </div>
@@ -374,6 +356,78 @@
               <tbody id="adminDetailBody"></tbody>
             </table>
           </div>
+        </div>
+
+        <div class="card admin-tg-card">
+          <div class="admin-tg-head">
+            <div>
+              <h3>🤖 Pengaturan Bot Telegram (Multi-Penerima)</h3>
+              <p class="muted">
+                Token &amp; daftar penerima disimpan aman di tabel Supabase <code>telegram_settings</code> (tidak pernah masuk ke kode publik/GitHub).
+                Mendukung banyak Chat ID sekaligus (pribadi maupun grup).
+              </p>
+            </div>
+            <span class="score-chip none" id="tgStatusChip">Belum dimuat</span>
+          </div>
+
+          <div class="admin-tg-grid">
+            <div class="setting-col">
+              <label for="tgEndpoint"><strong>Endpoint Edge Function:</strong></label>
+              <input type="url" id="tgEndpoint" class="short-input" placeholder="https://...supabase.co/functions/v1/telegram-notify" />
+            </div>
+
+            <div class="setting-col">
+              <label for="tgAdminSecret"><strong>PIN / Secret Admin:</strong></label>
+              <input type="password" id="tgAdminSecret" class="short-input" placeholder="Diperlukan untuk muat / simpan / tes" autocomplete="off" />
+            </div>
+
+            <div class="setting-col">
+              <label for="tgBotToken"><strong>Bot Token (@BotFather):</strong></label>
+              <input type="password" id="tgBotToken" class="short-input" placeholder="Kosongkan jika tidak ingin mengubah token tersimpan" autocomplete="off" />
+              <small class="muted" id="tgTokenHint">Status token: belum dimuat.</small>
+            </div>
+
+            <div class="setting-col">
+              <label for="tgTimezone"><strong>Zona Waktu &amp; Jam Rekap Harian:</strong></label>
+              <div class="admin-tg-time-row">
+                <select id="tgTimezone" class="select-input">
+                  <option value="8">WITA (UTC+8)</option>
+                  <option value="7">WIB (UTC+7)</option>
+                  <option value="9">WIT (UTC+9)</option>
+                </select>
+                <input type="number" id="tgRecapHour" class="short-input" min="0" max="23" value="22" title="Jam rekap (0-23)" />
+                <span class="admin-tg-colon">:</span>
+                <input type="number" id="tgRecapMinute" class="short-input" min="0" max="59" value="0" title="Menit rekap (0-59)" />
+              </div>
+            </div>
+
+            <div class="setting-col admin-tg-full">
+              <label for="tgChatIds"><strong>Daftar Chat ID Penerima (Multi):</strong></label>
+              <textarea id="tgChatIds" class="short-input admin-tg-textarea" rows="3" placeholder="Pisahkan dengan koma atau baris baru, contoh:&#10;123456789&#10;-100987654321&#10;555666777"></textarea>
+              <small class="muted">
+                Banyak nomor/akun Telegram dapat mengakses bot: minta pengguna mengirim <code>/start</code> ke bot (jika webhook aktif) lalu masukkan Chat ID mereka di sini.
+              </small>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <strong>Aktifkan Notifikasi Telegram</strong>
+              <p class="muted">Kirim otomatis setiap peserta selesai TO &amp; saat jadwal rekap harian pukul 22:00.</p>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="tgEnabled" />
+              <span class="slider"></span>
+            </label>
+          </div>
+
+          <div class="admin-tg-actions">
+            <button class="btn btn-ghost" id="btnTgLoad" type="button">🔄 Muat Pengaturan</button>
+            <button class="btn btn-primary" id="btnTgSave" type="button">💾 Simpan Pengaturan</button>
+            <button class="btn btn-accent" id="btnTgTest" type="button">📨 Kirim Pesan Tes</button>
+            <button class="btn btn-ghost" id="btnTgRecapNow" type="button">📅 Kirim Rekap Sekarang</button>
+          </div>
+          <p class="muted admin-tg-feedback" id="tgFeedback"></p>
         </div>
       </section>
     </main>
@@ -445,9 +499,9 @@
       </div>
 
       <div class="setting-col">
-        <label for="voiceSelect"><strong>Pilih Suara (diutamakan Bahasa Indonesia):</strong></label>
+        <label for="voiceSelect"><strong>Pilih Suara (khusus Bahasa Indonesia):</strong></label>
         <select id="voiceSelect" class="select-input"></select>
-        <small class="muted" id="voiceHint">Menggunakan fitur suara bawaan browser (Text-to-Speech).</small>
+        <small class="muted" id="voiceHint">Hanya menampilkan dan menggunakan suara Bahasa Indonesia (id-ID).</small>
       </div>
 
       <div class="setting-col">
@@ -462,9 +516,11 @@
     </div>
   </div>
 
-  <!-- Scripts: Syllabus + Diagrams + 10 Try Out Packs + App -->
+  <!-- Scripts: Syllabus + Diagrams + Batch Registry + Batch 1 Packs + App -->
   <script src="data/syllabus.js"></script>
   <script src="data/diagrams.js"></script>
+  <script src="data/diagrams-extra.js"></script>
+  <script src="data/batches-registry.js"></script>
   <script src="data/tryout-1.js"></script>
   <script src="data/tryout-2.js"></script>
   <script src="data/tryout-3.js"></script>
@@ -476,6 +532,7 @@
   <script src="data/tryout-9.js"></script>
   <script src="data/tryout-10.js"></script>
   <script src="data/supabase-config.js"></script>
+  <script src="data/telegram-config.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

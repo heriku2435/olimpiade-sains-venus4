@@ -17,7 +17,72 @@
     syllabusMap[t.id] = t.title;
   });
 
-  const packs = (window.TRYOUT_PACKS || []).slice().sort((a, b) => a.id - b.id);
+  const PACKS_PER_BATCH = window.PACKS_PER_BATCH || 10;
+  const BATCHES = Array.isArray(window.TRYOUT_BATCHES) && window.TRYOUT_BATCHES.length > 0
+    ? window.TRYOUT_BATCHES
+    : [{ batch: 1, startId: 1, endId: 10, label: "Batch 1", title: "Fondasi & Simulasi Utama", preloaded: true, script: null }];
+  const TOTAL_PACKS = window.TOTAL_PACKS || (BATCHES.length * PACKS_PER_BATCH);
+
+  let packs = [];
+  const batchLoadState = {}; // batchNum -> "loaded" | "loading" | "missing"
+  const batchLoadPromises = {};
+
+  function refreshPacksFromWindow() {
+    const raw = Array.isArray(window.TRYOUT_PACKS) ? window.TRYOUT_PACKS : [];
+    const seen = new Set();
+    const list = [];
+    raw.forEach((p) => {
+      if (!p || typeof p.id !== "number" || seen.has(p.id)) return;
+      seen.add(p.id);
+      if (typeof window.normalizePackMeta === "function") {
+        window.normalizePackMeta(p);
+      } else {
+        p.batch = p.batch || Math.ceil(p.id / PACKS_PER_BATCH);
+        p.localNumber = p.localNumber || (((p.id - 1) % PACKS_PER_BATCH) + 1);
+      }
+      list.push(p);
+    });
+    list.sort((a, b) => a.id - b.id);
+    packs = list;
+  }
+
+  refreshPacksFromWindow();
+  BATCHES.forEach((b) => {
+    if (b.preloaded || packs.some((p) => p.batch === b.batch)) {
+      batchLoadState[b.batch] = "loaded";
+    }
+  });
+
+  function ensureBatchLoaded(batchNum) {
+    const meta = BATCHES.find((b) => b.batch === batchNum);
+    if (!meta) return Promise.resolve(false);
+    if (batchLoadState[batchNum] === "loaded") return Promise.resolve(true);
+    if (batchLoadState[batchNum] === "missing") return Promise.resolve(false);
+    if (batchLoadPromises[batchNum]) return batchLoadPromises[batchNum];
+    if (!meta.script) {
+      batchLoadState[batchNum] = "missing";
+      return Promise.resolve(false);
+    }
+
+    batchLoadState[batchNum] = "loading";
+    batchLoadPromises[batchNum] = new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = meta.script;
+      script.async = true;
+      script.onload = () => {
+        refreshPacksFromWindow();
+        const hasAny = packs.some((p) => p.batch === batchNum);
+        batchLoadState[batchNum] = hasAny ? "loaded" : "missing";
+        resolve(hasAny);
+      };
+      script.onerror = () => {
+        batchLoadState[batchNum] = "missing";
+        resolve(false);
+      };
+      document.body.appendChild(script);
+    });
+    return batchLoadPromises[batchNum];
+  }
 
   // Clear legacy browser-stored answers so nothing remains in localStorage
   try {
@@ -184,6 +249,10 @@
     if (label) {
       label.textContent = currentUsername ? currentUsername : "Masuk Peserta";
     }
+    const resetBtn = $("btnResetProgress");
+    if (resetBtn) {
+      resetBtn.classList.toggle("hidden", !isAdminUser(currentUsername));
+    }
   }
 
   function openUsernameModal(packId = null, required = false) {
@@ -200,6 +269,7 @@
   }
 
   // Runtime state
+  let activeBatch = 1;
   let activeTierFilter = "all";
   let currentPack = null;
   let currentIndex = 0;
@@ -211,9 +281,16 @@
   // DOM helpers
   const $ = (id) => document.getElementById(id);
 
-  // Speech Synthesis Engine (Indonesian priority)
+  // Speech Synthesis Engine (strictly Indonesian only)
   const synth = window.speechSynthesis || null;
   let availableVoices = [];
+
+  function isIndonesianVoice(v) {
+    if (!v) return false;
+    const lang = (v.lang || "").toLowerCase();
+    const name = (v.name || "").toLowerCase();
+    return lang === "id" || lang.startsWith("id-") || lang.startsWith("id_") || name.includes("indonesia");
+  }
 
   function populateVoices() {
     if (!synth) {
@@ -226,43 +303,34 @@
     const sel = $("voiceSelect");
     sel.innerHTML = "";
 
-    const idVoices = availableVoices.filter(
-      (v) => (v.lang || "").toLowerCase().startsWith("id") || (v.name || "").toLowerCase().includes("indonesia")
-    );
-    const otherVoices = availableVoices.filter((v) => !idVoices.includes(v));
-    const ordered = [...idVoices, ...otherVoices];
+    const idVoices = availableVoices.filter(isIndonesianVoice);
 
-    if (ordered.length === 0) {
+    if (idVoices.length === 0) {
+      state.voice.voiceURI = "";
       const opt = document.createElement("option");
       opt.value = "";
-      opt.textContent = "Suara bawaan sistem (otomatis)";
+      opt.textContent = "🇮🇩 Bahasa Indonesia (otomatis sistem)";
       sel.appendChild(opt);
+      $("voiceHint").textContent = "Belum ada suara Bahasa Indonesia terpasang di perangkat ini. Suara tetap dipaksa memakai kode bahasa id-ID (tanpa suara bahasa asing).";
       return;
     }
 
-    ordered.forEach((v) => {
+    idVoices.forEach((v) => {
       const opt = document.createElement("option");
       opt.value = v.voiceURI;
-      const isId = idVoices.includes(v);
-      opt.textContent = `${isId ? "🇮🇩 " : ""}${v.name} (${v.lang})`;
+      opt.textContent = `🇮🇩 ${v.name} (${v.lang})`;
       sel.appendChild(opt);
     });
 
-    if (state.voice.voiceURI && ordered.some((v) => v.voiceURI === state.voice.voiceURI)) {
+    if (state.voice.voiceURI && idVoices.some((v) => v.voiceURI === state.voice.voiceURI)) {
       sel.value = state.voice.voiceURI;
-    } else if (idVoices.length > 0) {
+    } else {
       state.voice.voiceURI = idVoices[0].voiceURI;
       sel.value = state.voice.voiceURI;
       saveState();
-    } else {
-      sel.value = ordered[0].voiceURI;
     }
 
-    if (idVoices.length > 0) {
-      $("voiceHint").textContent = `Ditemukan ${idVoices.length} suara Bahasa Indonesia yang siap digunakan.`;
-    } else {
-      $("voiceHint").textContent = "Suara Bahasa Indonesia khusus tidak terdeteksi; menggunakan suara default browser dengan bahasa id-ID.";
-    }
+    $("voiceHint").textContent = `Mode khusus Bahasa Indonesia aktif (${idVoices.length} suara id-ID tersedia).`;
   }
 
   function stopSpeaking() {
@@ -291,12 +359,13 @@
     utter.rate = state.voice.rate || 1.0;
     utter.pitch = 1.0;
 
-    const chosen = availableVoices.find((v) => v.voiceURI === state.voice.voiceURI);
+    // Strictly use Indonesian voice only (never assign a foreign voice)
+    const idVoices = availableVoices.filter(isIndonesianVoice);
+    const chosen = idVoices.find((v) => v.voiceURI === state.voice.voiceURI);
     if (chosen) {
       utter.voice = chosen;
-    } else {
-      const idFallback = availableVoices.find((v) => (v.lang || "").toLowerCase().startsWith("id"));
-      if (idFallback) utter.voice = idFallback;
+    } else if (idVoices.length > 0) {
+      utter.voice = idVoices[0];
     }
 
     utter.onstart = () => {
@@ -400,31 +469,160 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
+  function isPackPassed(packId) {
+    const prog = state.progress[packId];
+    if (!prog || !prog.completed) return false;
+    const best = prog.bestScore !== null && prog.bestScore !== undefined ? prog.bestScore : prog.lastScore;
+    return best !== null && best >= UNLOCK_MIN_SCORE;
+  }
+
+  function getBatchMeta(batchNum) {
+    return BATCHES.find((b) => b.batch === batchNum) || BATCHES[0];
+  }
+
+  function getBatchPassedCount(batchNum) {
+    const meta = getBatchMeta(batchNum);
+    let passed = 0;
+    for (let pid = meta.startId; pid <= meta.endId; pid++) {
+      if (isPackPassed(pid)) passed++;
+    }
+    return passed;
+  }
+
+  function isBatchUnlocked(batchNum) {
+    if (batchNum <= 1) return true;
+    for (let b = 1; b < batchNum; b++) {
+      const meta = getBatchMeta(b);
+      if (getBatchPassedCount(b) < (meta.endId - meta.startId + 1)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function getPackLockInfo(packId) {
+    const batchNum = Math.ceil(packId / PACKS_PER_BATCH);
+    if (packId <= 1) return { unlocked: true, reason: "" };
+
+    // Cross-batch rule: all previous batches must be fully passed (score >= 100)
+    if (batchNum > 1 && !isBatchUnlocked(batchNum)) {
+      const prevBatch = batchNum - 1;
+      const prevMeta = getBatchMeta(prevBatch);
+      const passedPrev = getBatchPassedCount(prevBatch);
+      return {
+        unlocked: false,
+        reason: `Selesaikan seluruh ${prevMeta.label} (${passedPrev}/${PACKS_PER_BATCH} lulus ≥ ${UNLOCK_MIN_SCORE})`
+      };
+    }
+
+    const prevProg = state.progress[packId - 1];
+    if (!prevProg || !prevProg.completed) {
+      return {
+        unlocked: false,
+        reason: `Selesaikan Try Out ${packId - 1} (skor min. ${UNLOCK_MIN_SCORE})`
+      };
+    }
+    const prevBest = prevProg.bestScore !== null && prevProg.bestScore !== undefined ? prevProg.bestScore : prevProg.lastScore;
+    if (prevBest === null || prevBest < UNLOCK_MIN_SCORE) {
+      return {
+        unlocked: false,
+        reason: `Skor TO ${packId - 1}: ${prevBest ?? 0}/${UNLOCK_MIN_SCORE} (ulangi hingga ≥ ${UNLOCK_MIN_SCORE})`
+      };
+    }
+    return { unlocked: true, reason: "" };
+  }
+
+  function updateTierTabLabels() {
+    const meta = getBatchMeta(activeBatch);
+    const s = meta.startId;
+    const labels = {
+      all: `Semua (${PACKS_PER_BATCH})`,
+      Pemula: `🌱 Pemula (TO ${s}–${s + 2})`,
+      Menengah: `⚡ Menengah (TO ${s + 3}–${s + 5})`,
+      Lanjutan: `🔥 Lanjutan (TO ${s + 6}–${s + 7})`,
+      Mahir: `👑 Mahir (TO ${s + 8}–${s + 9})`
+    };
+    document.querySelectorAll(".filter-tab").forEach((tab) => {
+      const t = tab.getAttribute("data-tier");
+      if (labels[t]) tab.textContent = labels[t];
+    });
+  }
+
+  function renderBatchTabs() {
+    const container = $("batchTabs");
+    if (!container) return;
+    container.innerHTML = BATCHES.map((b) => {
+      const passed = getBatchPassedCount(b.batch);
+      const total = b.endId - b.startId + 1;
+      const unlocked = isBatchUnlocked(b.batch);
+      const isActive = b.batch === activeBatch;
+      const icon = !unlocked ? "🔒" : passed === total ? "✅" : "📘";
+      return `
+        <button class="batch-tab${isActive ? " active" : ""}${unlocked ? "" : " is-locked"}" data-batch="${b.batch}" type="button">
+          <span class="batch-tab-top">
+            <span>${b.label}</span>
+            <span>${icon}</span>
+          </span>
+          <span class="batch-tab-meta">TO ${b.startId}–${b.endId} • ${passed}/${total} lulus</span>
+        </button>
+      `;
+    }).join("");
+
+    container.querySelectorAll("[data-batch]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const b = Number(btn.getAttribute("data-batch"));
+        activeBatch = b;
+        activeTierFilter = "all";
+        document.querySelectorAll(".filter-tab").forEach((t) => {
+          t.classList.toggle("active", t.getAttribute("data-tier") === "all");
+        });
+        renderBatchTabs();
+        updateTierTabLabels();
+        if (batchLoadState[b] !== "loaded" && batchLoadState[b] !== "missing") {
+          $("packGrid").innerHTML = `
+            <div class="empty-batch-card">
+              <div class="empty-batch-icon">⏳</div>
+              <h3>Memuat ${getBatchMeta(b).label}...</h3>
+              <p>Sedang mengambil daftar paket Try Out untuk batch ini.</p>
+            </div>
+          `;
+          await ensureBatchLoaded(b);
+        }
+        renderDashboard();
+      });
+    });
+  }
+
   // Render Dashboard
   function renderDashboard() {
     stopTimer();
     stopSpeaking();
 
     let completedCount = 0;
+    let passedCountAll = 0;
     let totalAnswered = 0;
     let totalCorrect = 0;
     let bestScoreOverall = null;
     let scoreSum = 0;
 
-    packs.forEach((p) => {
-      const prog = state.progress[p.id];
-      if (!prog) return;
-      const st = calcStats(p, prog);
-      totalAnswered += st.correct + st.wrong;
-      totalCorrect += st.correct;
+    for (let pid = 1; pid <= TOTAL_PACKS; pid++) {
+      const prog = state.progress[pid];
+      if (!prog) continue;
+      const packObj = packs.find((p) => p.id === pid);
+      if (packObj) {
+        const st = calcStats(packObj, prog);
+        totalAnswered += st.correct + st.wrong;
+        totalCorrect += st.correct;
+      }
       if (prog.completed && prog.bestScore !== null) {
         completedCount++;
         scoreSum += prog.bestScore;
+        if (prog.bestScore >= UNLOCK_MIN_SCORE) passedCountAll++;
         if (bestScoreOverall === null || prog.bestScore > bestScoreOverall) {
           bestScoreOverall = prog.bestScore;
         }
       }
-    });
+    }
 
     const avgScore = completedCount > 0 ? Math.round(scoreSum / completedCount) : "-";
     const accuracy = totalAnswered > 0 ? Math.round((totalCorrect / totalAnswered) * 100) + "%" : "-";
@@ -432,44 +630,67 @@
     $("heroStats").innerHTML = `
       <div class="stat-tile">
         <div class="stat-label">Paket Selesai</div>
-        <div class="stat-val">${completedCount} / ${packs.length}</div>
+        <div class="stat-val">${completedCount} / ${TOTAL_PACKS}</div>
+      </div>
+      <div class="stat-tile">
+        <div class="stat-label">Lulus (≥ ${UNLOCK_MIN_SCORE})</div>
+        <div class="stat-val">${passedCountAll} / ${TOTAL_PACKS}</div>
       </div>
       <div class="stat-tile">
         <div class="stat-label">Skor Tertinggi</div>
         <div class="stat-val">${bestScoreOverall === null ? "-" : bestScoreOverall}</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-label">Rata-rata Skor</div>
-        <div class="stat-val">${avgScore}</div>
-      </div>
-      <div class="stat-tile">
-        <div class="stat-label">Akurasi Jawaban</div>
-        <div class="stat-val">${accuracy}</div>
+        <div class="stat-label">Rata-rata / Akurasi</div>
+        <div class="stat-val">${avgScore} • ${accuracy}</div>
       </div>
     `;
 
-    const filtered = activeTierFilter === "all"
-      ? packs
-      : packs.filter((p) => p.tier === activeTierFilter);
+    renderBatchTabs();
+    updateTierTabLabels();
 
-    function getPackLockInfo(packId) {
-      if (packId <= 1) return { unlocked: true, reason: "" };
-      const prevProg = state.progress[packId - 1];
-      if (!prevProg || !prevProg.completed) {
-        return {
-          unlocked: false,
-          reason: `Selesaikan Try Out ${packId - 1} (skor min. ${UNLOCK_MIN_SCORE})`
-        };
+    const batchMeta = getBatchMeta(activeBatch);
+    const batchUnlocked = isBatchUnlocked(activeBatch);
+    const batchPacks = packs.filter((p) => p.batch === activeBatch);
+    const noticeEl = $("batchNotice");
+
+    if (noticeEl) {
+      if (!batchUnlocked) {
+        const prevMeta = getBatchMeta(activeBatch - 1);
+        const passedPrev = getBatchPassedCount(activeBatch - 1);
+        noticeEl.className = "batch-notice is-locked";
+        noticeEl.innerHTML = `🔒 <span><strong>${batchMeta.label} (${batchMeta.title})</strong> masih terkunci. Selesaikan seluruh TO pada <strong>${prevMeta.label} (TO ${prevMeta.startId}–${prevMeta.endId})</strong> dengan skor minimal <strong>${UNLOCK_MIN_SCORE}</strong> terlebih dahulu (${passedPrev}/${PACKS_PER_BATCH} lulus).</span>`;
+      } else if (batchPacks.length === 0) {
+        noticeEl.className = "batch-notice is-upcoming";
+        noticeEl.innerHTML = `🛠️ <span><strong>${batchMeta.label} (${batchMeta.title})</strong> siap dihubungkan. Konten soal TO ${batchMeta.startId}–${batchMeta.endId} sedang disiapkan pada tahap berikutnya.</span>`;
+      } else {
+        noticeEl.className = "batch-notice hidden";
+        noticeEl.innerHTML = "";
       }
-      const prevBest = prevProg.bestScore !== null && prevProg.bestScore !== undefined ? prevProg.bestScore : prevProg.lastScore;
-      if (prevBest === null || prevBest < UNLOCK_MIN_SCORE) {
-        return {
-          unlocked: false,
-          reason: `Skor TO ${packId - 1}: ${prevBest ?? 0}/${UNLOCK_MIN_SCORE} (ulangi hingga ≥ ${UNLOCK_MIN_SCORE})`
-        };
-      }
-      return { unlocked: true, reason: "" };
     }
+
+    if (batchPacks.length === 0) {
+      $("packGrid").innerHTML = `
+        <div class="empty-batch-card">
+          <div class="empty-batch-icon">📚</div>
+          <h3>${batchMeta.label}: TO ${batchMeta.startId}–${batchMeta.endId} (Segera Hadir)</h3>
+          <p>${batchMeta.title}. Setiap paket akan berisi 30 PG + 5 Isian Singkat unik lengkap dengan gambar/diagram dan pembahasan suara sesuai 15 materi Sains Level C.</p>
+          <button class="btn btn-primary" type="button" id="btnBackToBatch1">Kembali ke Batch 1</button>
+        </div>
+      `;
+      const backBtn = $("btnBackToBatch1");
+      if (backBtn) {
+        backBtn.addEventListener("click", () => {
+          activeBatch = 1;
+          renderDashboard();
+        });
+      }
+      return;
+    }
+
+    const filtered = activeTierFilter === "all"
+      ? batchPacks
+      : batchPacks.filter((p) => p.tier === activeTierFilter);
 
     $("packGrid").innerHTML = filtered.map((p) => {
       const prog = state.progress[p.id];
@@ -477,6 +698,7 @@
       const pgCount = p.questions.filter((q) => q.type === "pg").length;
       const isianCount = p.questions.filter((q) => q.type === "isian").length;
       const lockInfo = getPackLockInfo(p.id);
+      const localNum = p.localNumber || (((p.id - 1) % PACKS_PER_BATCH) + 1);
 
       let statusHtml = `<span class="status-new">Belum dikerjakan</span>`;
       let btnLabel = "Mulai Try Out";
@@ -498,17 +720,23 @@
         }
       }
 
+      const reqLabel = p.id === 1
+        ? "🎯 Maks 140 Poin"
+        : localNum === 1
+          ? `🔓 Syarat: Batch ${p.batch - 1} lulus semua`
+          : `🔓 Syarat: TO ${p.id - 1} ≥ ${UNLOCK_MIN_SCORE}`;
+
       return `
         <article class="pack-card${lockInfo.unlocked ? "" : " is-locked"}">
           <div class="pack-top">
-            <span class="pack-num">Paket ${p.id} dari ${packs.length}</span>
+            <span class="pack-num">${batchMeta.label} • TO ${p.id} (${localNum}/${PACKS_PER_BATCH})</span>
             <span class="tier-badge tier-${p.tier}">${p.tier} • Lv.${p.level}</span>
           </div>
           <h3>${p.title}</h3>
           <p class="pack-desc">${p.description}</p>
           <div class="pack-meta">
             <span>📝 ${pgCount} PG + ${isianCount} Isian</span>
-            <span>${p.id > 1 ? `🔓 Syarat: TO ${p.id - 1} ≥ ${UNLOCK_MIN_SCORE}` : "🎯 Maks 140 Poin"}</span>
+            <span>${reqLabel}</span>
           </div>
           <div class="pack-progress-line"><div style="width:${pct}%"></div></div>
           <div class="pack-status-row">
@@ -548,22 +776,19 @@
   }
 
   function isPackUnlocked(packId) {
-    if (packId <= 1) return true;
-    const prevProg = state.progress[packId - 1];
-    if (!prevProg || !prevProg.completed) return false;
-    const prevBest = prevProg.bestScore !== null && prevProg.bestScore !== undefined ? prevProg.bestScore : prevProg.lastScore;
-    return prevBest !== null && prevBest >= UNLOCK_MIN_SCORE;
+    return getPackLockInfo(packId).unlocked;
   }
 
-  // Open a Try Out Pack (requires participant username + sequential score >= 100)
+  // Open a Try Out Pack (requires participant username + sequential & cross-batch lock score >= 100)
   function openPack(packId) {
     if (!currentUsername) {
       openUsernameModal(packId, true);
       return;
     }
 
-    if (!isPackUnlocked(packId)) {
-      alert(`Try Out ${packId} masih terkunci. Selesaikan Try Out ${packId - 1} dengan skor minimal ${UNLOCK_MIN_SCORE} untuk membukanya.`);
+    const lockInfo = getPackLockInfo(packId);
+    if (!lockInfo.unlocked) {
+      alert(`Try Out ${packId} masih terkunci. ${lockInfo.reason}.`);
       renderDashboard();
       return;
     }
@@ -870,6 +1095,58 @@
     });
   }
 
+  async function notifyTelegramCompletion(pack, prog, finalStats) {
+    const tgConfig = window.TELEGRAM_CONFIG || null;
+    if (!tgConfig || !tgConfig.enabled || !tgConfig.endpoint || !currentUsername || !pack) return;
+    if (isAdminUser(currentUsername)) return;
+
+    let completedTotal = 0;
+    let passedTotal = 0;
+    for (let pid = 1; pid <= TOTAL_PACKS; pid++) {
+      const p = state.progress[pid];
+      if (!p || !p.completed) continue;
+      completedTotal++;
+      const best = p.bestScore !== null && p.bestScore !== undefined ? p.bestScore : p.lastScore;
+      if (best !== null && best >= UNLOCK_MIN_SCORE) passedTotal++;
+    }
+
+    const total = pack.questions.length;
+    const payload = {
+      mode: "completion",
+      username: currentUsername,
+      pack_id: pack.id,
+      batch: pack.batch || Math.ceil(pack.id / PACKS_PER_BATCH),
+      local_number: pack.localNumber || (((pack.id - 1) % PACKS_PER_BATCH) + 1),
+      title: pack.title,
+      tier: pack.tier,
+      level: pack.level,
+      score: finalStats.score,
+      best_score: prog.bestScore,
+      passed: finalStats.score >= UNLOCK_MIN_SCORE,
+      correct: finalStats.correct,
+      wrong: finalStats.wrong,
+      skip: finalStats.skipped,
+      accuracy: Math.round((finalStats.correct / total) * 100),
+      elapsed_sec: prog.elapsedSec || 0,
+      completed_total: completedTotal,
+      passed_total: passedTotal,
+      batch_passed: getBatchPassedCount(pack.batch || Math.ceil(pack.id / PACKS_PER_BATCH)),
+      total_packs: TOTAL_PACKS,
+      finished_at: prog.lastDate || new Date().toISOString()
+    };
+
+    try {
+      await fetch(tgConfig.endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        keepalive: true
+      });
+    } catch (err) {
+      console.warn("Telegram notify error:", err);
+    }
+  }
+
   function finishTryout(confirmIfIncomplete = true) {
     if (!currentPack) return;
     const prog = getPackProgress(currentPack.id);
@@ -897,6 +1174,7 @@
       prog.bestScore = finalStats.score;
     }
     saveState(true);
+    notifyTelegramCompletion(currentPack, prog, finalStats);
 
     stopTimer();
     stopSpeaking();
@@ -1103,12 +1381,57 @@
     }
   }
 
+  function initAdminControls() {
+    const batchSel = $("adminBatchFilter");
+    if (batchSel) {
+      batchSel.innerHTML = BATCHES.map(
+        (b) => `<option value="${b.batch}">${b.label} (TO ${b.startId}–${b.endId})</option>`
+      ).join("");
+    }
+    const packSel = $("adminPackFilter");
+    if (packSel) {
+      const opts = [`<option value="all">Semua Try Out (1–${TOTAL_PACKS})</option>`];
+      BATCHES.forEach((b) => {
+        const groupOpts = [];
+        for (let pid = b.startId; pid <= b.endId; pid++) {
+          groupOpts.push(`<option value="${pid}">TO ${pid}</option>`);
+        }
+        opts.push(`<optgroup label="${b.label} (${b.startId}–${b.endId})">${groupOpts.join("")}</optgroup>`);
+      });
+      packSel.innerHTML = opts.join("");
+    }
+  }
+
   function renderAdminDashboard() {
     $("adminActiveName").textContent = currentUsername || ADMIN_USERNAME;
 
     const search = ($("adminSearch").value || "").trim().toLowerCase();
+    const adminBatchNum = Number($("adminBatchFilter")?.value || 1);
+    const adminBatchMeta = getBatchMeta(adminBatchNum);
     const packFilter = $("adminPackFilter").value || "all";
     const statusFilter = $("adminStatusFilter").value || "all";
+
+    const titleEl = $("adminMatrixTitle");
+    if (titleEl) {
+      titleEl.textContent = `📊 Ringkasan Skor per Peserta — ${adminBatchMeta.label} (TO ${adminBatchMeta.startId}–${adminBatchMeta.endId})`;
+    }
+
+    const headEl = $("adminMatrixHead");
+    if (headEl) {
+      const cols = [];
+      for (let pid = adminBatchMeta.startId; pid <= adminBatchMeta.endId; pid++) {
+        cols.push(`<th>TO ${pid}</th>`);
+      }
+      headEl.innerHTML = `
+        <tr>
+          <th>Username</th>
+          ${cols.join("")}
+          <th>Lulus Batch</th>
+          <th>Rata-rata</th>
+          <th>Update Terakhir</th>
+        </tr>
+      `;
+    }
 
     // Filter out admin itself if ever present
     const allParticipantRows = adminRows.filter((r) => !isAdminUser(r.username));
@@ -1127,7 +1450,7 @@
       <div class="admin-stat-card"><span>Rata-rata Skor Terbaik</span><strong>${avgAll}</strong></div>
     `;
 
-    // Matrix per user
+    // Matrix per user for selected batch
     const byUser = {};
     allParticipantRows.forEach((r) => {
       if (search && !String(r.username).toLowerCase().includes(search)) return;
@@ -1149,7 +1472,7 @@
         let scoreCount = 0;
         const cells = [];
 
-        for (let pid = 1; pid <= 10; pid++) {
+        for (let pid = adminBatchMeta.startId; pid <= adminBatchMeta.endId; pid++) {
           const r = entry.packs[pid];
           if (!r) {
             cells.push(`<td><span class="score-chip none">-</span></td>`);
@@ -1170,7 +1493,7 @@
           <tr>
             <td><strong>${uname}</strong></td>
             ${cells.join("")}
-            <td><strong>${passedCount}/10</strong></td>
+            <td><strong>${passedCount}/${PACKS_PER_BATCH}</strong></td>
             <td>${avgUser}</td>
             <td>${formatDateTime(entry.lastUpdate)}</td>
           </tr>
@@ -1211,6 +1534,148 @@
           </tr>
         `;
       }).join("");
+    }
+  }
+
+  // Telegram Admin Settings Panel helpers
+  function getTgEndpoint() {
+    const inp = $("tgEndpoint");
+    const raw = (inp && inp.value.trim()) || (window.TELEGRAM_CONFIG && window.TELEGRAM_CONFIG.endpoint) || "";
+    return raw;
+  }
+
+  function setTgFeedback(msg, mode = "") {
+    const el = $("tgFeedback");
+    if (!el) return;
+    el.textContent = msg;
+    el.style.color = mode === "ok" ? "var(--ok)" : mode === "err" ? "var(--bad)" : "var(--muted)";
+  }
+
+  function initTelegramAdminForm() {
+    const inp = $("tgEndpoint");
+    if (inp && !inp.value) {
+      inp.value = (window.TELEGRAM_CONFIG && window.TELEGRAM_CONFIG.endpoint) || "";
+    }
+  }
+
+  async function callTelegramEdge(payload, useAdminSecret = true) {
+    const endpoint = getTgEndpoint();
+    if (!endpoint) throw new Error("Endpoint Edge Function belum diisi.");
+    const secret = ($("tgAdminSecret")?.value || "").trim();
+    const headers = { "Content-Type": "application/json" };
+    if (useAdminSecret && secret) headers["x-admin-secret"] = secret;
+
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
+  async function loadTelegramSettingsAdmin() {
+    setTgFeedback("Memuat pengaturan Telegram dari Supabase...");
+    try {
+      const data = await callTelegramEdge({ mode: "get_settings" }, true);
+      $("tgEnabled").checked = Boolean(data.enabled);
+      $("tgChatIds").value = Array.isArray(data.chat_ids) ? data.chat_ids.join("\n") : "";
+      $("tgTimezone").value = String(data.tz_offset_hours ?? 8);
+      $("tgRecapHour").value = String(data.recap_hour ?? 22);
+      $("tgRecapMinute").value = String(data.recap_minute ?? 0);
+      $("tgBotToken").value = "";
+      $("tgTokenHint").textContent = data.has_token
+        ? `Token tersimpan: ${data.token_hint} (kosongkan jika tidak diubah).`
+        : "Belum ada Bot Token tersimpan.";
+
+      const chip = $("tgStatusChip");
+      if (chip) {
+        chip.className = `score-chip ${data.enabled && data.has_token ? "pass" : "prog"}`;
+        chip.textContent = data.enabled && data.has_token
+          ? `Aktif • ${(data.chat_ids || []).length} penerima`
+          : "Nonaktif / Belum lengkap";
+      }
+      setTgFeedback("✅ Pengaturan Telegram berhasil dimuat.", "ok");
+    } catch (err) {
+      setTgFeedback(`❌ Gagal memuat: ${err.message}`, "err");
+    }
+  }
+
+  async function saveTelegramSettingsAdmin() {
+    setTgFeedback("Menyimpan pengaturan Telegram...");
+    const chatIds = ($("tgChatIds").value || "")
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      const data = await callTelegramEdge({
+        mode: "save_settings",
+        enabled: $("tgEnabled").checked,
+        bot_token: ($("tgBotToken").value || "").trim(),
+        chat_ids: chatIds,
+        tz_offset_hours: Number($("tgTimezone").value || 8),
+        recap_hour: Number($("tgRecapHour").value ?? 22),
+        recap_minute: Number($("tgRecapMinute").value ?? 0)
+      }, true);
+      $("tgBotToken").value = "";
+      $("tgTokenHint").textContent = data.has_token
+        ? `Token tersimpan: ${data.token_hint} (kosongkan jika tidak diubah).`
+        : "Belum ada Bot Token tersimpan.";
+      const chip = $("tgStatusChip");
+      if (chip) {
+        chip.className = `score-chip ${data.enabled && data.has_token ? "pass" : "prog"}`;
+        chip.textContent = data.enabled && data.has_token
+          ? `Aktif • ${(data.chat_ids || []).length} penerima`
+          : "Nonaktif / Belum lengkap";
+      }
+      setTgFeedback(`✅ Pengaturan tersimpan (${(data.chat_ids || []).length} Chat ID penerima).`, "ok");
+    } catch (err) {
+      setTgFeedback(`❌ Gagal menyimpan: ${err.message}`, "err");
+    }
+  }
+
+  async function testTelegramAdmin() {
+    setTgFeedback("Mengirim pesan tes ke semua penerima...");
+    const chatIds = ($("tgChatIds").value || "")
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    try {
+      const data = await callTelegramEdge({
+        mode: "test",
+        bot_token: ($("tgBotToken").value || "").trim(),
+        chat_ids: chatIds.length > 0 ? chatIds : undefined
+      }, true);
+      const okCount = (data.sent || []).length;
+      const failCount = (data.failed || []).length;
+      setTgFeedback(
+        `✅ Pesan tes terkirim ke ${okCount} penerima${failCount > 0 ? `, gagal ${failCount}` : ""}.`,
+        failCount > 0 ? "err" : "ok"
+      );
+    } catch (err) {
+      setTgFeedback(`❌ Gagal kirim tes: ${err.message}`, "err");
+    }
+  }
+
+  async function sendDailyRecapNowAdmin() {
+    setTgFeedback("Mengirim rekap harian ke semua penerima...");
+    try {
+      const data = await callTelegramEdge({ mode: "daily_recap" }, true);
+      if (data.skipped === "disabled") {
+        setTgFeedback("⚠️ Notifikasi Telegram sedang nonaktif.", "err");
+        return;
+      }
+      const okCount = (data.sent || []).length;
+      const failCount = (data.failed || []).length;
+      setTgFeedback(
+        `✅ Rekap harian terkirim ke ${okCount} penerima${failCount > 0 ? `, gagal ${failCount}` : ""}.`,
+        failCount > 0 ? "err" : "ok"
+      );
+    } catch (err) {
+      setTgFeedback(`❌ Gagal kirim rekap: ${err.message}`, "err");
     }
   }
 
@@ -1312,10 +1777,43 @@
   $("btnToggleSyllabus").addEventListener("click", () => openModal("modalSyllabus"));
   $("btnAdminRefresh").addEventListener("click", loadAdminData);
   $("btnAdminExport").addEventListener("click", exportAdminCsv);
+  $("btnAdminResetAll").addEventListener("click", async () => {
+    if (!isAdminUser(currentUsername)) {
+      alert("Akses ditolak. Hanya admin yang dapat mereset progres secara menyeluruh.");
+      return;
+    }
+    const secret = ($("tgAdminSecret")?.value || "").trim();
+    if (!secret) {
+      alert("Masukkan PIN / Secret Admin terlebih dahulu pada kolom 'PIN / Secret Admin' di panel bawah.");
+      $("tgAdminSecret")?.focus();
+      return;
+    }
+    const ok = confirm("PERINGATAN: Anda akan menghapus SELURUH progres semua peserta (Batch 1–7) di database Supabase. Tindakan ini tidak dapat dibatalkan. Lanjutkan?");
+    if (!ok) return;
+    const confirmText = prompt("Ketik HAPUS SEMUA untuk mengonfirmasi reset menyeluruh:");
+    if (confirmText !== "HAPUS SEMUA") {
+      alert("Reset dibatalkan.");
+      return;
+    }
+    try {
+      await callTelegramEdge({ mode: "reset_progress", scope: "all" }, true);
+      Object.keys(sessionsByUser).forEach((k) => delete sessionsByUser[k]);
+      adminRows = [];
+      renderAdminDashboard();
+      alert("Seluruh progres peserta berhasil direset oleh admin.");
+    } catch (err) {
+      alert(`Gagal mereset progres: ${err.message}`);
+    }
+  });
   $("btnAdminLogout").addEventListener("click", () => openUsernameModal(null, false));
   $("adminSearch").addEventListener("input", renderAdminDashboard);
+  $("adminBatchFilter").addEventListener("change", renderAdminDashboard);
   $("adminPackFilter").addEventListener("change", renderAdminDashboard);
   $("adminStatusFilter").addEventListener("change", renderAdminDashboard);
+  $("btnTgLoad").addEventListener("click", loadTelegramSettingsAdmin);
+  $("btnTgSave").addEventListener("click", saveTelegramSettingsAdmin);
+  $("btnTgTest").addEventListener("click", testTelegramAdmin);
+  $("btnTgRecapNow").addEventListener("click", sendDailyRecapNowAdmin);
   $("btnVoiceSettings").addEventListener("click", () => {
     populateVoices();
     openModal("modalVoice");
@@ -1366,14 +1864,12 @@
   });
 
   $("btnResetProgress").addEventListener("click", () => {
-    if (!currentUsername) {
-      alert("Belum ada sesi peserta aktif untuk direset.");
+    if (!isAdminUser(currentUsername)) {
+      alert("Hanya admin yang diizinkan mereset progres.");
       return;
     }
-    if (confirm(`Yakin ingin mereset tampilan progres sesi untuk peserta "${currentUsername}"? (Data di cloud tetap dapat dimuat ulang saat login)`)) {
-      sessionsByUser[normalizeUserKey(currentUsername)] = {};
-      renderDashboard();
-    }
+    showView("viewAdmin");
+    loadAdminData();
   });
 
   // Quiz buttons
@@ -1433,10 +1929,23 @@
     }
   });
 
-  $("btnNextPack").addEventListener("click", () => {
+  $("btnNextPack").addEventListener("click", async () => {
     if (!currentPack) return;
-    const next = packs.find((p) => p.id === currentPack.id + 1);
-    if (next) openPack(next.id);
+    const nextId = currentPack.id + 1;
+    if (nextId > TOTAL_PACKS) return;
+    const nextBatch = Math.ceil(nextId / PACKS_PER_BATCH);
+    if (batchLoadState[nextBatch] !== "loaded") {
+      await ensureBatchLoaded(nextBatch);
+    }
+    const next = packs.find((p) => p.id === nextId);
+    if (!next) {
+      activeBatch = nextBatch;
+      renderDashboard();
+      showView("viewHome");
+      return;
+    }
+    activeBatch = nextBatch;
+    openPack(next.id);
   });
 
   document.querySelectorAll("[data-rf]").forEach((btn) => {
@@ -1482,6 +1991,8 @@
   // Init: render UI and require participant username before starting
   updateUserChip();
   renderSyllabusModal();
+  initAdminControls();
+  initTelegramAdminForm();
   renderDashboard();
   if (!currentUsername) {
     openUsernameModal(null, true);
