@@ -209,7 +209,7 @@
 
   const voiceSettings = {
     autoRead: true,
-    rate: 1.0,
+    rate: 1.15,
     voiceURI: ""
   };
 
